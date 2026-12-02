@@ -16,15 +16,29 @@
   www150.statcan.gc.ca, whose root goes to www.statcan.gc.ca; #1). The
   browser now loads the URL itself when the root has sent it elsewhere and
   reads once it is on the host, and the clearance it hands over holds the
-  host's own cookies rather than the other host's. A URL that does not open
-  as a page there is reported as such.
+  host's own cookies rather than the other host's. A URL that the browser
+  would download rather than show, such as a CSV or a ZIP file, is read from
+  the host's `robots.txt` page instead, which puts the browser on the host
+  just the same.
+
+* `read_page()` and a `browser_session()` read an `http://` URL from a host
+  that moves the browser to `https://`. The read was made over plain http
+  from an https page, which the browser refuses; it is now made from the
+  https URL.
+
+* Interrupting a call while a window waits for a click, or an error while
+  the browser is being opened, no longer leaves Chrome running. The browser
+  was closed only once it had been opened successfully, so a window could
+  stay on screen until R happened to clean it up.
 
 * `read_page()` no longer hangs on a large resource. A body much past 32 MB
   never came back whole in the single protocol reply the browser read rode
   in, and the read's own timeout did not fire (seen on a 27.8 MB file from
   www12.statcan.gc.ca). A body over 16 MB is now handed to the browser as a
   download and collected as a file, so nothing large crosses the protocol;
-  the content it returns is the same either way.
+  the content it returns is the same either way. The browser lets go of the
+  body a few minutes later, so a long `browser_session()` does not hold every
+  large body it has read.
 
 # safeconduct 0.1.0
 

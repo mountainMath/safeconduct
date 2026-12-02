@@ -386,6 +386,79 @@ test_that("read_page() brings the browser onto the URL's origin when the root se
 })
 
 
+test_that("read_page() reads a file URL from the host's robots.txt when the root sends it elsewhere", {
+  # A CSV opens as a download, not a page, so navigating to it leaves the
+  # tab on the other host; the host's robots.txt is a page on its origin.
+  reset_cache()
+  local_headed(TRUE)
+  ses <- fake_session(read = read_result(), origin = "https://www.example.org",
+                      downloads = "[.]csv$")
+  local_passing_browser(fake_chrome(ses))
+  local_mocked_bindings(sc_probe = blocked)
+  r <- read_page("https://example.org/data.csv", quiet = TRUE)
+  expect_identical(grep("^navigate:", ses$calls, value = TRUE),
+                   c("navigate:https://example.org/data.csv",
+                     "navigate:https://example.org/robots.txt"))
+  expect_identical(ses$origin, "https://example.org")
+  expect_identical(r$status_code, 200L)
+  reset_cache()
+})
+
+test_that("read_page() reads an http URL over https when the host moves the browser there", {
+  # A page served over https cannot fetch plain http, and its origin never
+  # matches the http URL's, so the read is made from the https URL.
+  reset_cache()
+  local_headed(TRUE)
+  read <- NULL
+  ses <- fake_session(origin = "https://example.org",
+                      read = function(expr) { read <<- expr; read_result() })
+  local_passing_browser(fake_chrome(ses))
+  local_mocked_bindings(sc_probe = blocked)
+  r <- read_page("http://example.org/feed.json", quiet = TRUE)
+  expect_false(any(grepl("^navigate", ses$calls)))
+  expect_match(read, "\"https://example.org/feed.json\"", fixed = TRUE)
+  expect_identical(r$status_code, 200L)
+
+  # From another host: the http URL is loaded, the host upgrades it, and
+  # the tab counts as being on the URL's origin.
+  reset_cache()
+  ses <- fake_session(origin = "https://www.example.org", upgrade = TRUE,
+                      read = function(expr) { read <<- expr; read_result() })
+  local_passing_browser(fake_chrome(ses))
+  r <- read_page("http://example.org/feed.json", quiet = TRUE)
+  expect_identical(grep("^navigate:", ses$calls, value = TRUE),
+                   "navigate:http://example.org/feed.json")
+  expect_match(read, "\"https://example.org/feed.json\"", fixed = TRUE)
+  expect_identical(r$status_code, 200L)
+  reset_cache()
+
+  # A host that serves plain http is read over plain http.
+  expect_identical(sc_read_url("http://example.org", "http://example.org/a"),
+                   "http://example.org/a")
+  expect_false(sc_on_origin("http://example.org", "https://example.org/a"))
+})
+
+test_that("a browser is closed when opening it fails or is interrupted", {
+  # Anything but a check that was not passed escapes before the caller's
+  # on.exit() is set, so the attempt closes the browser itself.
+  chrome <- fake_chrome(fake_session())
+  local_mocked_bindings(
+    sc_launch_chrome = function(headed) chrome,
+    sc_wait_pass = function(session, url, timeout) stop("protocol trouble"))
+  expect_error(sc_open_attempt("https://example.org/x", headed = TRUE),
+               "protocol trouble")
+  expect_true(chrome$is_closed())
+
+  chrome <- fake_chrome(fake_session())
+  local_mocked_bindings(
+    sc_wait_pass = function(session, url, timeout)
+      signalCondition(structure(class = c("interrupt", "condition"), list())))
+  # The interrupt is passed on to whoever is listening, after the close.
+  got <- tryCatch(sc_open_attempt("https://example.org/x", headed = TRUE),
+                  interrupt = function(e) chrome$is_closed())
+  expect_true(got)
+})
+
 test_that("a call counts as the console unless a package other than this one is on the stack", {
   ours <- topenv(environment(fetch))
   expect_true(sc_user_call(list(globalenv())))

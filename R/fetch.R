@@ -377,6 +377,17 @@ sc_open_attempt <- function(url, headed, wait = NULL, useragent = TRUE,
   }, safeconduct_not_passed = function(e) {
     chrome$close()
     e
+  }, error = function(e) {
+    # Any other failure, or an interrupt while a window waits for a click,
+    # would otherwise leave Chrome running: the caller's `on.exit()` that
+    # closes it is only set once this returns the browser. A window left on
+    # screen stays there until the process handle happens to be collected.
+    chrome$close()
+    stop(e)
+  }, interrupt = function(e) {
+    chrome$close()
+    signalCondition(e)
+    invokeRestart("abort")
   })
 }
 

@@ -635,11 +635,28 @@ sc_browser_download <- function(session, url, destfile, quiet = FALSE,
 # headless Chrome. Waiting for that check to pass would have meant a window
 # and a click for a read that needs neither. A block page there is still a
 # block. The clearance is taken again on the right host, whatever its
-# cookies are by then. A URL that does not open as a page -- one Chrome
-# would download -- leaves the tab where it was; downloads are denied while
-# it loads, so nothing is saved, and after `sc_page_grace()` seconds the read
-# says plainly where the browser is rather than passing on the bare "Failed
-# to fetch".
+# cookies are by then.
+#
+# A URL that does not open as a page -- a CSV or a ZIP, one Chrome would
+# download -- leaves the tab where it was. Downloads are denied while it
+# loads, so nothing is saved, and `Page.navigate` says so in its reply
+# (`isDownload`, with `errorText` "net::ERR_ABORTED"; checked against
+# Chrome in December 2026), which comes as soon as the response headers are
+# in. The tab is then sent to the host's `/robots.txt` instead. Any document
+# on the origin will do to read from, and that one is either plain text,
+# which Chrome shows as a page, or a 404 page, which is on the origin all
+# the same; behind a check it is the check page, which is also on the
+# origin, and the read is then made from there as above. Only when that
+# does not get the tab onto the origin either does the read, after
+# `sc_page_grace()` seconds, say plainly where the browser is rather than
+# passing on the bare "Failed to fetch".
+#
+# An `http://` URL whose host moves the browser to `https://` would never
+# match its page's origin, and a page served over https may not fetch
+# plain http anyway (mixed content). So a page on the same host over https
+# counts as being on the URL's origin (`sc_on_origin()`), and the read is
+# made from the https URL (`sc_read_url()`); a host that serves plain http
+# stays on http and is read that way.
 # This is for pages and feeds read into memory; `fetch()` and
 # `sc_browser_download()` are the way to put a resource on disk.
 #
@@ -658,6 +675,16 @@ sc_browser_download <- function(session, url, destfile, quiet = FALSE,
 # file back into the `content` it would otherwise have decoded, so its
 # return is the same shape whichever route the body took. The limit sits
 # well under the size where the hang was seen.
+#
+# The link is made as an XHTML element and hung on the document's root when
+# there is no body, so that the spill works on any page the tab may be on,
+# an XML document or a plain-text one among them, where `document.body` is
+# null and a plain `createElement('a')` has no `click()`. The Blob URL is
+# revoked after five minutes rather than at once, since Chrome reads the
+# Blob after the click returns; without that each large read would hold its
+# body in the tab's memory for the life of a `browser_session()`. A body
+# still being written when the URL is revoked keeps going: Chrome holds the
+# Blob itself, not the URL, once the download has started.
 sc_read_limit <- function() 16L * 1024L * 1024L
 
 sc_read_script <- "(async function(url, limit) {
@@ -668,10 +695,13 @@ sc_read_script <- "(async function(url, limit) {
     var headers = {};
     r.headers.forEach(function(v, k) { headers[k] = v; });
     if (buf.length > limit) {
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([buf]));
+      var a = document.createElementNS('http://www.w3.org/1999/xhtml', 'a');
+      var href = URL.createObjectURL(new Blob([buf]));
+      a.href = href;
       a.download = 'safeconduct.bin';
-      document.body.appendChild(a); a.click(); a.remove();
+      (document.body || document.documentElement).appendChild(a);
+      a.click(); a.remove();
+      setTimeout(function() { URL.revokeObjectURL(href); }, 300000);
       return {ok: true, status: r.status, url: r.url, headers: headers,
               spilled: true, size: buf.length};
     }
@@ -725,24 +755,47 @@ sc_page_origin <- function(session) {
   if (is.character(v) && length(v) == 1L) tolower(v) else NULL
 }
 
+# Is a page whose origin is `here` on the origin of `url`? The same origin
+# is, and so is the https origin of the same host for an http URL, since a
+# host that moves the browser to https serves the URL there as well.
+sc_on_origin <- function(here, url) {
+  if (is.null(here)) return(FALSE)
+  want <- sc_url_origin(url)
+  identical(here, want) ||
+    (startsWith(want, "http://") && identical(here, sub("^http:", "https:", want)))
+}
+
+# The URL to read from a page whose origin is `here`: `url` itself, or its
+# https form when the page is the https origin of an http URL's host.
+sc_read_url <- function(here, url) {
+  if (!is.null(here) && startsWith(here, "https://") && grepl("^http://", url, ignore.case = TRUE))
+    sub("^http://", "https://", url, ignore.case = TRUE)
+  else url
+}
+
 # Bring the tab onto the origin of `url` if it is not there. Returns the
 # clearance taken once it is there, or NULL when the tab was there already
 # or could not be brought there within `sc_page_grace()` seconds. Raises
 # `safeconduct_not_passed` (`reason = "blocked"`) on a block page. See
 # "Reading a resource in the browser" above.
 sc_anchor <- function(session, url) {
-  want <- sc_url_origin(url)
   here <- sc_page_origin(session)
-  if (is.null(here) || identical(here, want)) return(NULL)
+  if (is.null(here) || sc_on_origin(here, url)) return(NULL)
   invisible(session$Browser$setDownloadBehavior(behavior = "deny"))
   w <- sc_watch_documents(session)
   on.exit(w$stop(), add = TRUE)
-  invisible(session$Page$navigate(url, wait_ = FALSE))
+  # Waited for, so that a URL Chrome would download is known at once. The
+  # reply comes once the response headers are in, the check page's
+  # included; a server too slow for that is left to the loop below.
+  nav <- tryCatch(session$Page$navigate(url, timeout_ = sc_page_grace()),
+                  error = function(e) NULL)
+  if (isTRUE(nav$isDownload))
+    invisible(session$Page$navigate(paste0(sc_url_origin(url), "/robots.txt"),
+                                    wait_ = FALSE))
   started <- sc_now()
   repeat {
-    Sys.sleep(0.25)
     sc_pump(session)
-    if (identical(sc_page_origin(session), want)) {
+    if (sc_on_origin(sc_page_origin(session), url)) {
       kind <- sc_document_kind(session, w)
       if (identical(kind, "block"))
         stop(sc_error("safeconduct_not_passed", paste0(
@@ -751,6 +804,7 @@ sc_anchor <- function(session, url) {
       if (!identical(kind, "pending")) return(sc_snapshot_clearance(session, url))
     }
     if (sc_secs_since(started) > sc_page_grace()) return(NULL)
+    Sys.sleep(0.25)
   }
 }
 
@@ -762,12 +816,13 @@ sc_anchor <- function(session, url) {
 # `"gone"`; a session opens another and reads again).
 sc_browser_read <- function(session, url, timeout = 120) {
   here <- sc_page_origin(session)
-  if (!is.null(here) && !identical(here, sc_url_origin(url)))
+  if (!is.null(here) && !sc_on_origin(here, url))
     stop(sc_error("safeconduct_download_error", paste0(
       "Could not read '", url, "' in the browser: the browser is on '", here,
       "', not '", sc_url_origin(url), "', and a page reads only from its own ",
-      "origin. '", url, "' did not open as a page there; fetch() downloads ",
-      "it instead.")))
+      "origin. Neither '", url, "' nor the host's robots.txt opened as a page ",
+      "there; fetch() downloads it instead.")))
+  url <- sc_read_url(here, url)
   limit <- sc_read_limit()
   # Registered before the script runs: a large body is handed to Chrome as a
   # download from inside the script, and its first progress event can arrive

@@ -14,10 +14,14 @@
 # for a browser that has gone away. `origin` is what `location.origin` gives:
 # NULL (the default) for a page whose origin is not asked about, or a string,
 # which a navigation then replaces with the origin of where it went unless
-# `follow` is FALSE (a URL Chrome would download leaves the tab in place).
+# `follow` is FALSE (a host the tab cannot be brought to). A URL matching
+# the regular expression `downloads` is one Chrome would download: the
+# navigation reports `isDownload` and leaves the tab in place. With
+# `upgrade`, a navigation to an http URL ends on the host's https origin.
 fake_session <- function(events = list(), cookies = list(), payload = "data",
                          bodies = list(), read = NULL, ua = "Mozilla/5.0 (fake)",
-                         origin = NULL, follow = TRUE) {
+                         origin = NULL, follow = TRUE, downloads = NULL,
+                         upgrade = FALSE) {
   dl_callback <- NULL
   doc_callback <- NULL
   n <- 0L
@@ -61,10 +65,15 @@ fake_session <- function(events = list(), cookies = list(), payload = "data",
       list()
     })
   session$Page <- list(
-    navigate = function(url, wait_) {
+    navigate = function(url, wait_ = TRUE, timeout_ = NULL) {
       session$calls <- c(session$calls, paste0("navigate:", url))
-      if (!is.null(session$origin) && follow) session$origin <- sc_url_origin(url)
-      list()
+      if (!is.null(downloads) && grepl(downloads, url))
+        return(list(errorText = "net::ERR_ABORTED", isDownload = TRUE))
+      if (!is.null(session$origin) && follow) {
+        to <- sc_url_origin(url)
+        session$origin <- if (upgrade) sub("^http:", "https:", to) else to
+      }
+      list(isDownload = FALSE)
     },
     getFrameTree = function() list(frameTree = list(frame = list(id = "main"))),
     bringToFront = function() {
