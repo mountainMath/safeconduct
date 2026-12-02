@@ -1,4 +1,13 @@
-# safeconduct 0.1.0.9000 (development version)
+# safeconduct 0.1.1
+
+* Closing a browser no longer writes an "[error] handle_read_frame error:
+  websocketpp.transport:7 (End of File)" line to the console. Chrome was
+  left to drop the connection when it quit, and the websocket library reports
+  a connection dropped from the far side as an error, on stderr where neither
+  `quiet = TRUE` nor `suppressMessages()` could hide it. The read or download
+  itself was never affected. The connection is now closed from R's side
+  first, while nothing is passing over it, and Chrome is then told to quit
+  with a signal rather than over the connection (#2).
 
 * `read_page()` and a `browser_session()` read from a host whose root
   redirects to another host. The check was passed on the root, and the read

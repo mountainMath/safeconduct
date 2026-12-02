@@ -158,16 +158,28 @@ sc_launch_chrome <- function(headed = TRUE) {
       "about:blank"),
     stdout = NULL, stderr = NULL, supervise = FALSE, cleanup = TRUE)
   state <- new.env()
-  # Ask Chrome to quit over the protocol and give it a moment, so that the
-  # socket closes from Chrome's side; killing it mid-connection makes the
-  # websocket library print an error. Then make sure.
+  # Close the websocket from R's side first, while it is idle, and only then
+  # tell Chrome to quit, with a signal rather than over the protocol. Then
+  # make sure. See the comment inside for why in this order.
   close <- function() {
     if (!is.null(state$chrome)) {
-      # Chrome answers and drops the connection; chromote may report that as
-      # an error, which is the expected outcome here.
-      try(suppressWarnings(state$session$Browser$close()), silent = TRUE)
+      # websocketpp, under chromote, writes straight to stderr, where no R
+      # condition handler and no `quiet` can reach, about either end of a
+      # connection it did not close cleanly. A socket that Chrome drops when
+      # it quits, with R's side still open, gives "[error] handle_read_frame
+      # error ... (End of File)". Sending `Browser.close` without waiting and
+      # closing the socket at once, as chromote's own close() does for a
+      # browser it launched, only narrows that: Chrome's reply to the command
+      # can land while R is closing, which gives "[warning] got non-close
+      # frame while closing" (3 closes in 16 on macOS). Closed while idle,
+      # the socket has nothing in flight, and a SIGTERM afterwards has Chrome
+      # quit on its own terms. On Windows processx makes SIGTERM a hard kill,
+      # which is harmless here: the socket is already closed and the profile
+      # is thrown away.
+      try(state$chrome$close(), silent = TRUE)
       state$chrome <- NULL
     }
+    try(proc$signal(tools::SIGTERM), silent = TRUE)
     try(proc$wait(timeout = 2000), silent = TRUE)
     try(if (proc$is_alive()) proc$kill(), silent = TRUE)
     unlink(profile, recursive = TRUE)
