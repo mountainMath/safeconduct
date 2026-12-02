@@ -158,16 +158,28 @@ sc_launch_chrome <- function(headed = TRUE) {
       "about:blank"),
     stdout = NULL, stderr = NULL, supervise = FALSE, cleanup = TRUE)
   state <- new.env()
-  # Ask Chrome to quit over the protocol and give it a moment, so that the
-  # socket closes from Chrome's side; killing it mid-connection makes the
-  # websocket library print an error. Then make sure.
+  # Close the websocket from R's side first, while it is idle, and only then
+  # tell Chrome to quit, with a signal rather than over the protocol. Then
+  # make sure. See the comment inside for why in this order.
   close <- function() {
     if (!is.null(state$chrome)) {
-      # Chrome answers and drops the connection; chromote may report that as
-      # an error, which is the expected outcome here.
-      try(suppressWarnings(state$session$Browser$close()), silent = TRUE)
+      # websocketpp, under chromote, writes straight to stderr, where no R
+      # condition handler and no `quiet` can reach, about either end of a
+      # connection it did not close cleanly. A socket that Chrome drops when
+      # it quits, with R's side still open, gives "[error] handle_read_frame
+      # error ... (End of File)". Sending `Browser.close` without waiting and
+      # closing the socket at once, as chromote's own close() does for a
+      # browser it launched, only narrows that: Chrome's reply to the command
+      # can land while R is closing, which gives "[warning] got non-close
+      # frame while closing" (3 closes in 16 on macOS). Closed while idle,
+      # the socket has nothing in flight, and a SIGTERM afterwards has Chrome
+      # quit on its own terms. On Windows processx makes SIGTERM a hard kill,
+      # which is harmless here: the socket is already closed and the profile
+      # is thrown away.
+      try(state$chrome$close(), silent = TRUE)
       state$chrome <- NULL
     }
+    try(proc$signal(tools::SIGTERM), silent = TRUE)
     try(proc$wait(timeout = 2000), silent = TRUE)
     try(if (proc$is_alive()) proc$kill(), silent = TRUE)
     unlink(profile, recursive = TRUE)
@@ -606,24 +618,195 @@ sc_browser_download <- function(session, url, destfile, quiet = FALSE,
 # URL and hands back status, headers and the body. The body comes as base64
 # so that binary resources survive the trip; the request is same-origin, so
 # every response header is readable, including `cf-mitigated` on a check.
-# This is for pages and feeds; a protocol message is not the place for a
-# large file, which is what `sc_browser_download()` is for.
-sc_read_script <- "(async function(url) {
+#
+# Same-origin is not a given. The check is passed on the host's root, and a
+# root may redirect to another host: https://www150.statcan.gc.ca/ ends on
+# https://www.statcan.gc.ca/ (November 2026, issue #1). From there the fetch
+# is cross-origin, the server sends no CORS headers, and Chrome refuses it
+# with nothing more than "TypeError: Failed to fetch". The document wait
+# took the other host's page for the host answering, so the browser had in
+# fact never been on the host at all, and the clearance it handed over held
+# no cookies of the host's. `sc_anchor()` therefore loads the URL itself
+# when the tab has ended on another origin, and waits only until the tab is
+# on the URL's origin, not until any check there is passed: Cloudflare
+# checks navigations, not the requests a page makes, and a same-origin
+# `fetch()` from the check page at www150.statcan.gc.ca was served 200 while
+# every navigation there, for twenty seconds and more, got the 403 check in
+# headless Chrome. Waiting for that check to pass would have meant a window
+# and a click for a read that needs neither. A block page there is still a
+# block. The clearance is taken again on the right host, whatever its
+# cookies are by then.
+#
+# A URL that does not open as a page -- a CSV or a ZIP, one Chrome would
+# download -- leaves the tab where it was. Downloads are denied while it
+# loads, so nothing is saved, and `Page.navigate` says so in its reply
+# (`isDownload`, with `errorText` "net::ERR_ABORTED"; checked against
+# Chrome in December 2026), which comes as soon as the response headers are
+# in. The tab is then sent to the host's `/robots.txt` instead. Any document
+# on the origin will do to read from, and that one is either plain text,
+# which Chrome shows as a page, or a 404 page, which is on the origin all
+# the same; behind a check it is the check page, which is also on the
+# origin, and the read is then made from there as above. Only when that
+# does not get the tab onto the origin either does the read, after
+# `sc_page_grace()` seconds, say plainly where the browser is rather than
+# passing on the bare "Failed to fetch".
+#
+# An `http://` URL whose host moves the browser to `https://` would never
+# match its page's origin, and a page served over https may not fetch
+# plain http anyway (mixed content). So a page on the same host over https
+# counts as being on the URL's origin (`sc_on_origin()`), and the read is
+# made from the https URL (`sc_read_url()`); a host that serves plain http
+# stays on http and is read that way.
+# This is for pages and feeds read into memory; `fetch()` and
+# `sc_browser_download()` are the way to put a resource on disk.
+#
+# A small body rides back inside one `Runtime.evaluate` reply as base64. A
+# reply much past 32 MB of base64 never arrives whole -- Chrome, the
+# websocket or chromote, it does not matter which -- and the call hangs, its
+# `timeout_` never firing (www12.statcan.gc.ca, a 27.8 MB file, November
+# 2026; the why of the stuck timeout is in notes/NOTE-www12-files-blob-download.md).
+# So the script measures the body before encoding it: under the limit it
+# returns the base64 as before; over it, it wraps the bytes in a `Blob` and
+# clicks an `<a download>`, which `Browser.setDownloadBehavior allowAndName`
+# lands as a file while `Browser.downloadProgress` reports it, exactly as a
+# navigated download does. The reply is then small either way -- a body, or
+# a size and a note that one is on the way -- so nothing large crosses the
+# protocol and the read never hangs. `sc_browser_read()` reads the spilled
+# file back into the `content` it would otherwise have decoded, so its
+# return is the same shape whichever route the body took. The limit sits
+# well under the size where the hang was seen.
+#
+# The link is made as an XHTML element and hung on the document's root when
+# there is no body, so that the spill works on any page the tab may be on,
+# an XML document or a plain-text one among them, where `document.body` is
+# null and a plain `createElement('a')` has no `click()`. The Blob URL is
+# revoked after five minutes rather than at once, since Chrome reads the
+# Blob after the click returns; without that each large read would hold its
+# body in the tab's memory for the life of a `browser_session()`. A body
+# still being written when the URL is revoked keeps going: Chrome holds the
+# Blob itself, not the URL, once the download has started.
+sc_read_limit <- function() 16L * 1024L * 1024L
+
+sc_read_script <- "(async function(url, limit) {
   try {
     var r = await fetch(url, {cache: 'no-store', credentials: 'include',
                               redirect: 'follow'});
     var buf = new Uint8Array(await r.arrayBuffer());
+    var headers = {};
+    r.headers.forEach(function(v, k) { headers[k] = v; });
+    if (buf.length > limit) {
+      var a = document.createElementNS('http://www.w3.org/1999/xhtml', 'a');
+      var href = URL.createObjectURL(new Blob([buf]));
+      a.href = href;
+      a.download = 'safeconduct.bin';
+      (document.body || document.documentElement).appendChild(a);
+      a.click(); a.remove();
+      setTimeout(function() { URL.revokeObjectURL(href); }, 300000);
+      return {ok: true, status: r.status, url: r.url, headers: headers,
+              spilled: true, size: buf.length};
+    }
     var bin = '';
     for (var i = 0; i < buf.length; i += 32768)
       bin += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
-    var headers = {};
-    r.headers.forEach(function(v, k) { headers[k] = v; });
     return {ok: true, status: r.status, url: r.url, headers: headers,
             body: btoa(bin)};
   } catch (e) {
     return {ok: false, error: String(e)};
   }
-})(%s)"
+})(%s, %s)"
+
+# Wait for the download the read script started with its Blob click to
+# finish, and return the file Chrome wrote under `sc_download_dir()`. It is
+# the tail of `sc_browser_download()` without the navigation and the
+# document watching: the fetch has already answered 200, so there is no
+# check to pass here, only bytes to collect. `pr$ev` is the latest progress
+# event, written by the callback the caller registered before the script ran.
+sc_await_spill <- function(session, pr, timeout = 120) {
+  started <- sc_now()
+  last_bytes <- -1
+  last_change <- started
+  repeat {
+    Sys.sleep(0.25)
+    tryCatch(session$Browser$getVersion(), error = function(e) {
+      stop(sc_error("safeconduct_download_error",
+        paste0("the browser went away mid-read: ", sc_gone_message()),
+        reason = "gone"))
+    })
+    now <- sc_now()
+    ev <- pr$ev
+    state <- ev$state %||% "pending"
+    if (identical(state, "completed")) return(file.path(sc_download_dir(), ev$guid))
+    if (identical(state, "canceled"))
+      stop(sc_error("safeconduct_download_error", "the browser cancelled the read."))
+    received <- ev$receivedBytes %||% 0
+    if (received != last_bytes) { last_bytes <- received; last_change <- now }
+    if (sc_secs_since(last_change, now) > 120)
+      stop(sc_error("safeconduct_download_error", "no data arrived for two minutes."))
+    if (sc_secs_since(started, now) > timeout)
+      stop(sc_error("safeconduct_download_error",
+        paste0("the large body did not arrive within ", timeout, " seconds.")))
+  }
+}
+
+# The origin of the page the tab is showing, or NULL when it cannot be had.
+sc_page_origin <- function(session) {
+  v <- tryCatch(session$Runtime$evaluate("location.origin")$result$value,
+                error = function(e) NULL)
+  if (is.character(v) && length(v) == 1L) tolower(v) else NULL
+}
+
+# Is a page whose origin is `here` on the origin of `url`? The same origin
+# is, and so is the https origin of the same host for an http URL, since a
+# host that moves the browser to https serves the URL there as well.
+sc_on_origin <- function(here, url) {
+  if (is.null(here)) return(FALSE)
+  want <- sc_url_origin(url)
+  identical(here, want) ||
+    (startsWith(want, "http://") && identical(here, sub("^http:", "https:", want)))
+}
+
+# The URL to read from a page whose origin is `here`: `url` itself, or its
+# https form when the page is the https origin of an http URL's host.
+sc_read_url <- function(here, url) {
+  if (!is.null(here) && startsWith(here, "https://") && grepl("^http://", url, ignore.case = TRUE))
+    sub("^http://", "https://", url, ignore.case = TRUE)
+  else url
+}
+
+# Bring the tab onto the origin of `url` if it is not there. Returns the
+# clearance taken once it is there, or NULL when the tab was there already
+# or could not be brought there within `sc_page_grace()` seconds. Raises
+# `safeconduct_not_passed` (`reason = "blocked"`) on a block page. See
+# "Reading a resource in the browser" above.
+sc_anchor <- function(session, url) {
+  here <- sc_page_origin(session)
+  if (is.null(here) || sc_on_origin(here, url)) return(NULL)
+  invisible(session$Browser$setDownloadBehavior(behavior = "deny"))
+  w <- sc_watch_documents(session)
+  on.exit(w$stop(), add = TRUE)
+  # Waited for, so that a URL Chrome would download is known at once. The
+  # reply comes once the response headers are in, the check page's
+  # included; a server too slow for that is left to the loop below.
+  nav <- tryCatch(session$Page$navigate(url, timeout_ = sc_page_grace()),
+                  error = function(e) NULL)
+  if (isTRUE(nav$isDownload))
+    invisible(session$Page$navigate(paste0(sc_url_origin(url), "/robots.txt"),
+                                    wait_ = FALSE))
+  started <- sc_now()
+  repeat {
+    sc_pump(session)
+    if (sc_on_origin(sc_page_origin(session), url)) {
+      kind <- sc_document_kind(session, w)
+      if (identical(kind, "block"))
+        stop(sc_error("safeconduct_not_passed", paste0(
+          "'", sc_url_host(url), "' blocks this browser too; there is no safe ",
+          "conduct to be had here."), reason = "blocked"))
+      if (!identical(kind, "pending")) return(sc_snapshot_clearance(session, url))
+    }
+    if (sc_secs_since(started) > sc_page_grace()) return(NULL)
+    Sys.sleep(0.25)
+  }
+}
 
 # Returns a list like `curl::curl_fetch_memory()`'s: `url`, `status_code`,
 # `type`, `headers` (a named list) and `content` (raw). Raises
@@ -632,7 +815,28 @@ sc_read_script <- "(async function(url) {
 # not come back in time, or the browser is no longer there (`reason`
 # `"gone"`; a session opens another and reads again).
 sc_browser_read <- function(session, url, timeout = 120) {
-  js <- sprintf(sc_read_script, encodeString(url, quote = '"'))
+  here <- sc_page_origin(session)
+  if (!is.null(here) && !sc_on_origin(here, url))
+    stop(sc_error("safeconduct_download_error", paste0(
+      "Could not read '", url, "' in the browser: the browser is on '", here,
+      "', not '", sc_url_origin(url), "', and a page reads only from its own ",
+      "origin. Neither '", url, "' nor the host's robots.txt opened as a page ",
+      "there; fetch() downloads it instead.")))
+  url <- sc_read_url(here, url)
+  limit <- sc_read_limit()
+  # Registered before the script runs: a large body is handed to Chrome as a
+  # download from inside the script, and its first progress event can arrive
+  # before the script's reply does.
+  invisible(session$Browser$setDownloadBehavior(
+    behavior = "allowAndName", downloadPath = sc_download_dir(),
+    eventsEnabled = TRUE))
+  pr <- new.env(parent = emptyenv())
+  pr$ev <- NULL
+  unregister <- session$Browser$downloadProgress(
+    callback_ = function(ev) pr$ev <- ev, wait_ = FALSE)
+  on.exit(try(unregister(), silent = TRUE), add = TRUE)
+  js <- sprintf(sc_read_script, encodeString(url, quote = '"'),
+                format(limit, scientific = FALSE))
   failed <- NULL
   res <- tryCatch(
     session$Runtime$evaluate(js, awaitPromise = TRUE, returnByValue = TRUE,
@@ -650,7 +854,19 @@ sc_browser_read <- function(session, url, timeout = 120) {
       reason = if (gone) "gone"))
   }
   h <- sc_parse_headers(as.list(v$headers %||% list()))
+  content <- if (isTRUE(v$spilled)) {
+    from <- sc_await_spill(session, pr, timeout)
+    if (!file.exists(from) || file.info(from)$size == 0)
+      stop(sc_error("safeconduct_download_error", paste0(
+        "Could not read '", url, "' in the browser: the large body (",
+        sprintf("%.0f MB", (v$size %||% 0) / 1024^2),
+        ") was reported complete but there is no file.")))
+    on.exit(unlink(from), add = TRUE)
+    readBin(from, "raw", n = file.info(from)$size)
+  } else {
+    jsonlite::base64_dec(v$body %||% "")
+  }
   list(url = v$url %||% url, status_code = as.integer(v$status),
        type = tolower(h[["content-type"]] %||% NA_character_),
-       headers = h, content = jsonlite::base64_dec(v$body %||% ""))
+       headers = h, content = content)
 }

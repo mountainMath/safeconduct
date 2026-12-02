@@ -11,9 +11,17 @@
 # returns for anything but the user-agent query, either a value or a
 # function of the expression (one that raises stands for a browser that is
 # not answering). `active` is what `is_active()` reports; set it to `FALSE`
-# for a browser that has gone away.
+# for a browser that has gone away. `origin` is what `location.origin` gives:
+# NULL (the default) for a page whose origin is not asked about, or a string,
+# which a navigation then replaces with the origin of where it went unless
+# `follow` is FALSE (a host the tab cannot be brought to). A URL matching
+# the regular expression `downloads` is one Chrome would download: the
+# navigation reports `isDownload` and leaves the tab in place. With
+# `upgrade`, a navigation to an http URL ends on the host's https origin.
 fake_session <- function(events = list(), cookies = list(), payload = "data",
-                         bodies = list(), read = NULL, ua = "Mozilla/5.0 (fake)") {
+                         bodies = list(), read = NULL, ua = "Mozilla/5.0 (fake)",
+                         origin = NULL, follow = TRUE, downloads = NULL,
+                         upgrade = FALSE) {
   dl_callback <- NULL
   doc_callback <- NULL
   n <- 0L
@@ -23,8 +31,13 @@ fake_session <- function(events = list(), cookies = list(), payload = "data",
   session$active <- TRUE
   session$is_active <- function() session$active
   session$ua <- ua
+  session$origin <- origin
   session$Browser <- list(
-    setDownloadBehavior = function(behavior, downloadPath, eventsEnabled) {
+    setDownloadBehavior = function(behavior, downloadPath = NULL, eventsEnabled = FALSE) {
+      if (identical(behavior, "deny")) {
+        session$calls <- c(session$calls, "deny")
+        return(list())
+      }
       dir <<- downloadPath
       session$download_dir <- downloadPath
       session$calls <- c(session$calls, "setDownloadBehavior")
@@ -52,9 +65,15 @@ fake_session <- function(events = list(), cookies = list(), payload = "data",
       list()
     })
   session$Page <- list(
-    navigate = function(url, wait_) {
+    navigate = function(url, wait_ = TRUE, timeout_ = NULL) {
       session$calls <- c(session$calls, paste0("navigate:", url))
-      list()
+      if (!is.null(downloads) && grepl(downloads, url))
+        return(list(errorText = "net::ERR_ABORTED", isDownload = TRUE))
+      if (!is.null(session$origin) && follow) {
+        to <- sc_url_origin(url)
+        session$origin <- if (upgrade) sub("^http:", "https:", to) else to
+      }
+      list(isDownload = FALSE)
     },
     getFrameTree = function() list(frameTree = list(frame = list(id = "main"))),
     bringToFront = function() {
@@ -82,6 +101,8 @@ fake_session <- function(events = list(), cookies = list(), payload = "data",
     evaluate = function(expr, ...) {
       if (identical(expr, "navigator.userAgent"))
         return(list(result = list(value = session$ua)))
+      if (identical(expr, "location.origin"))
+        return(list(result = list(value = session$origin)))
       session$calls <- c(session$calls, "evaluate")
       value <- if (is.function(read)) read(expr) else read
       list(result = list(value = value))
@@ -114,6 +135,15 @@ read_result <- function(status = 200, body = '{"a":1}',
                         headers = list(`content-type` = "application/json")) {
   list(ok = TRUE, status = status, url = "https://example.org/feed.json",
        headers = headers, body = jsonlite::base64_enc(charToRaw(body)))
+}
+
+# What the read script returns for a body too large to carry in one reply:
+# it hands the bytes to Chrome as a download and reports the size, so the
+# read collects the file rather than a base64 body.
+read_spilled <- function(size = 40L * 1024L * 1024L, status = 200,
+                         headers = list(`content-type` = "application/octet-stream")) {
+  list(ok = TRUE, status = status, url = "https://example.org/feed.json",
+       headers = headers, spilled = TRUE, size = size)
 }
 
 fake_chrome <- function(session = fake_session(), headed = TRUE,

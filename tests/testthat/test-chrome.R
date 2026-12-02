@@ -345,6 +345,22 @@ test_that("a resource is read in the browser", {
                "no answer within 7 seconds", class = "safeconduct_download_error")
 })
 
+test_that("a body too large to carry is spilled through a download", {
+  s <- fake_session(read = read_spilled(size = 40L * 1024L * 1024L),
+                    events = list(dl_event("completed", "g1")),
+                    payload = "a-large-body")
+  r <- sc_browser_read(s, "https://example.org/feed.json")
+  expect_identical(r$status_code, 200L)
+  expect_match(rawToChar(r$content), "a-large-body")
+  expect_true("setDownloadBehavior" %in% s$calls)
+})
+
+test_that("a spilled body that never arrives fails within the timeout", {
+  s <- fake_session(read = read_spilled(size = 40L * 1024L * 1024L))
+  expect_error(sc_browser_read(s, "https://example.org/feed.json", timeout = 0.3),
+               "did not arrive", class = "safeconduct_download_error")
+})
+
 test_that("a read in a browser that has gone away says so", {
   gone <- function(expr) stop("Session and underlying target have been closed.")
   s <- fake_session(read = gone)
