@@ -91,8 +91,19 @@ session.
 Errors are classed under `safeconduct_error`: `safeconduct_unavailable` when
 no browser can be opened here, `safeconduct_not_passed` when the check was
 not passed in time or the server blocks the browser too, and
-`safeconduct_download_error` when the transfer failed. A calling package can
-catch these and turn them into instructions to download by hand.
+`safeconduct_download_error` when the transfer failed. The classes are a
+stable interface, described under "Errors" in `?fetch`: a calling package can
+catch them and turn them into instructions to download by hand, without
+matching message text. `probe(url)` is the one-request way to find out
+whether a host needs a browser at all before opening one: a browser is
+needed when its `challenged` or `blocked` is `TRUE`. `browser_available()`
+says whether one can be opened here, and `browser_advice()` gives the line
+to show the person when it cannot.
+
+A host behind Cloudflare judges the address requests come from, so a burst
+of plain requests from a calling package can tighten the check the browser
+then meets. Keep requests to such a host to one or two at a time; see "When
+a host tightens its check" in `?fetch`.
 
 `clearance(url)` returns the browser's user-agent string and cookies for a
 host, and `clearance_handle(clearance)` puts them on a `curl` handle, for

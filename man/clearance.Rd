@@ -38,7 +38,8 @@ Chrome's own; a string is used as given.}
 }
 \value{
 A \code{safeconduct_clearance}: a list with \code{host}, \code{useragent},
-\code{cookie} (one \verb{Cookie:} header value) and \code{time}. Errors as \code{\link[=fetch]{fetch()}}'s.
+\code{cookie} (one \verb{Cookie:} header value) and \code{time}. For the errors
+raised, see "Errors" below.
 }
 \description{
 Opens a Chrome on the host, lets any check run, and returns the browser's
@@ -48,6 +49,49 @@ a block page it usually does not, since the rule is about the client, and
 \code{\link[=fetch]{fetch()}} then downloads in the browser instead. Clearances are cached per
 host for the R session.
 }
+\section{Errors}{
+
+Every error raised here is of class \code{safeconduct_error}, and one of the
+classes below. They are a stable interface: a calling package can catch
+them to fall back, to a manual download or a message of its own, without
+matching the message text, which may change.
+\itemize{
+\item \code{safeconduct_unavailable}: no browser can be opened here. No Chrome or
+Chromium was found, \code{options(safeconduct.browser = FALSE)} is set,
+Chrome would not start, or a \code{\link[=browser_session]{browser_session()}} passed in has been
+closed. \code{\link[=browser_available]{browser_available()}} says beforehand whether a browser can be
+opened, and \code{\link[=browser_advice]{browser_advice()}} gives a line to show the person when it
+cannot.
+\item \code{safeconduct_not_passed}: a browser was opened but did not get
+through. Its \code{reason} field is \code{"timeout"} when the check was not passed
+in time and \code{"blocked"} when the server blocks the browser too.
+\item \code{safeconduct_download_error}: the browser got through, but the transfer
+or the read failed.
+}
+
+For example:
+
+\if{html}{\out{<div class="sourceCode r">}}\preformatted{tryCatch(
+  fetch(url, destfile),
+  safeconduct_unavailable = function(e) message(browser_advice()),
+  safeconduct_not_passed = function(e) message("Download it by hand from ", url))
+}\if{html}{\out{</div>}}
+}
+
+\section{When a host tightens its check}{
+
+A host behind Cloudflare judges the address a request comes from, not
+only the browser: every request from the same address counts, the
+browser's and the caller's own alike. After a burst of requests -- some
+forty ranged requests in parallel to one host, in one case -- the host
+may tighten its check for the address, so that a headless browser which
+got through a minute ago times out, or a window wants a click it did not
+need before. Keep plain requests to such a host to one or two at a time,
+make several reads through one \code{\link[=browser_session]{browser_session()}} rather than a browser
+each, and when a check is not passed, try again in a while, or with
+\code{headed = TRUE} so that a person can click it.
+}
+
 \examples{
 \dontrun{
 cl <- clearance("https://www12.statcan.gc.ca/")

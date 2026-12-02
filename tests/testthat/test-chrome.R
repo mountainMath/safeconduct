@@ -24,6 +24,21 @@ test_that("the browser can be switched off by option", {
   expect_match(attr(ok, "reason"), "safeconduct.browser")
 })
 
+test_that("browser_advice says what is missing and how to put it right", {
+  local_mocked_bindings(sc_browser_unavailable_reason = function() NULL)
+  expect_null(browser_advice())
+  withr::local_options(safeconduct.browser = FALSE)
+  local_mocked_bindings(sc_browser_unavailable_reason = function()
+    "the `safeconduct.browser` option is FALSE")
+  expect_match(browser_advice(), "options\\(safeconduct.browser = FALSE\\)")
+  local_mocked_bindings(sc_browser_unavailable_reason = function()
+    "no Chrome or Chromium was found")
+  advice <- browser_advice("https://www12.statcan.gc.ca/a/b.zip")
+  expect_match(advice, "^'www12.statcan.gc.ca' needs a browser")
+  expect_match(advice, "Install Google Chrome")
+  expect_match(advice, "CHROMOTE_CHROME")
+})
+
 test_that("the window has a default size, or takes the option", {
   expect_identical(sc_window_args(), "--window-size=1000,800")
   withr::local_options(safeconduct.window = c(1280, 1024))

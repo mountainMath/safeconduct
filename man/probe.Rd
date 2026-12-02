@@ -24,6 +24,15 @@ Sends a \code{GET} for the first byte, so that the answer carries the
 resource's headers without the resource; a \code{HEAD} is not used because
 some servers answer it differently.
 }
+\details{
+It is the one-request way for a calling package to find out whether a
+host needs a browser before opening one, say to tell its user that Chrome
+is wanted only when it is: a browser is needed when \code{challenged} or
+\code{blocked} is \code{TRUE}. \code{\link[=fetch]{fetch()}} and \code{\link[=read_page]{read_page()}} make the same probe
+first themselves, so there is no need to probe before calling them. Each
+probe is a request from this address, and counts towards the bursts that
+make a host tighten its check (see \code{\link[=fetch]{fetch()}}).
+}
 \examples{
 \dontrun{
 probe("https://www12.statcan.gc.ca/census-recensement/index-eng.cfm")

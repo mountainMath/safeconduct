@@ -3,6 +3,7 @@
 S3method(close,safeconduct_session)
 S3method(print,safeconduct_clearance)
 S3method(print,safeconduct_session)
+export(browser_advice)
 export(browser_available)
 export(browser_session)
 export(clearance)

@@ -87,6 +87,14 @@ sc_parse_headers <- function(headers) {
 #' resource's headers without the resource; a `HEAD` is not used because
 #' some servers answer it differently.
 #'
+#' It is the one-request way for a calling package to find out whether a
+#' host needs a browser before opening one, say to tell its user that Chrome
+#' is wanted only when it is: a browser is needed when `challenged` or
+#' `blocked` is `TRUE`. [fetch()] and [read_page()] make the same probe
+#' first themselves, so there is no need to probe before calling them. Each
+#' probe is a request from this address, and counts towards the bursts that
+#' make a host tighten its check (see [fetch()]).
+#'
 #' @param url The URL.
 #' @param clearance A clearance from [clearance()], to probe as the browser
 #'   that earned it; `NULL` probes as a plain client.

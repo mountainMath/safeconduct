@@ -47,6 +47,45 @@ sc_clearance_cache <- new.env(parent = emptyenv())
 #' `options(safeconduct.browser = FALSE)` never opens a browser; the window's
 #' size and the other options are described in [safeconduct-package].
 #'
+#' @section Errors:
+#' Every error raised here is of class `safeconduct_error`, and one of the
+#' classes below. They are a stable interface: a calling package can catch
+#' them to fall back, to a manual download or a message of its own, without
+#' matching the message text, which may change.
+#'
+#' * `safeconduct_unavailable`: no browser can be opened here. No Chrome or
+#'   Chromium was found, `options(safeconduct.browser = FALSE)` is set,
+#'   Chrome would not start, or a [browser_session()] passed in has been
+#'   closed. [browser_available()] says beforehand whether a browser can be
+#'   opened, and [browser_advice()] gives a line to show the person when it
+#'   cannot.
+#' * `safeconduct_not_passed`: a browser was opened but did not get
+#'   through. Its `reason` field is `"timeout"` when the check was not passed
+#'   in time and `"blocked"` when the server blocks the browser too.
+#' * `safeconduct_download_error`: the browser got through, but the transfer
+#'   or the read failed.
+#'
+#' For example:
+#'
+#' ```r
+#' tryCatch(
+#'   fetch(url, destfile),
+#'   safeconduct_unavailable = function(e) message(browser_advice()),
+#'   safeconduct_not_passed = function(e) message("Download it by hand from ", url))
+#' ```
+#'
+#' @section When a host tightens its check:
+#' A host behind Cloudflare judges the address a request comes from, not
+#' only the browser: every request from the same address counts, the
+#' browser's and the caller's own alike. After a burst of requests -- some
+#' forty ranged requests in parallel to one host, in one case -- the host
+#' may tighten its check for the address, so that a headless browser which
+#' got through a minute ago times out, or a window wants a click it did not
+#' need before. Keep plain requests to such a host to one or two at a time,
+#' make several reads through one [browser_session()] rather than a browser
+#' each, and when a check is not passed, try again in a while, or with
+#' `headed = TRUE` so that a person can click it.
+#'
 #' @section Tips:
 #' At the console, once a host has been found to need a window or the browser
 #' for the transfer, a tip says how to skip the finding out next time:
@@ -72,11 +111,7 @@ sc_clearance_cache <- new.env(parent = emptyenv())
 #' @param session A [browser_session()]. The file is then downloaded in that
 #'   browser without probing, with the session's `headed` and `useragent`,
 #'   and the browser stays open; one that has gone away is reopened first.
-#' @return `destfile`, invisibly. Errors are classed under
-#'   `safeconduct_error`: `safeconduct_unavailable` when no browser can be
-#'   opened here, `safeconduct_not_passed` when the check was not passed in
-#'   time or the server blocks the browser too, with a `reason` field, and
-#'   `safeconduct_download_error` when the transfer failed.
+#' @return `destfile`, invisibly. For the errors raised, see "Errors" below.
 #' @examples
 #' \dontrun{
 #' url <- paste0("https://www12.statcan.gc.ca/census-recensement/2021/",
@@ -188,7 +223,10 @@ sc_escorted_download <- function(chrome, url, destfile, quiet = FALSE,
 #' @return A list: `url` (after redirects), `status_code`, `type` (the
 #'   `content-type`, lower case), `headers` (a named list) and `content`
 #'   (raw). An HTTP error status is returned, not raised. Parse it with
-#'   [page_text()], [page_json()] or [page_html()]. Errors as [fetch()]'s.
+#'   [page_text()], [page_json()] or [page_html()]. For the errors raised,
+#'   see "Errors" below.
+#' @inheritSection fetch Errors
+#' @inheritSection fetch When a host tightens its check
 #' @examples
 #' \dontrun{
 #' r <- read_page("https://results.vancouver.ca/data/arearesults.json")
@@ -240,7 +278,10 @@ read_page <- function(url, session = NULL, quiet = FALSE, timeout = 120,
 #' @param wait Seconds to wait for the check to pass: by default two minutes
 #'   with a window, so that a person can click, and thirty seconds headless.
 #' @return A `safeconduct_clearance`: a list with `host`, `useragent`,
-#'   `cookie` (one `Cookie:` header value) and `time`. Errors as [fetch()]'s.
+#'   `cookie` (one `Cookie:` header value) and `time`. For the errors
+#'   raised, see "Errors" below.
+#' @inheritSection fetch Errors
+#' @inheritSection fetch When a host tightens its check
 #' @examples
 #' \dontrun{
 #' cl <- clearance("https://www12.statcan.gc.ca/")
@@ -268,7 +309,9 @@ clearance <- function(url, refresh = FALSE, quiet = FALSE, wait = NULL,
 #' this only when it has to.
 #'
 #' @inheritParams fetch
-#' @return `destfile`, invisibly. Errors as [fetch()]'s.
+#' @return `destfile`, invisibly. For the errors raised, see "Errors" below.
+#' @inheritSection fetch Errors
+#' @inheritSection fetch When a host tightens its check
 #' @examples
 #' \dontrun{
 #' download_in_browser("https://example.org/large.zip", "large.zip")
@@ -311,9 +354,7 @@ sc_open_browser <- function(url, quiet = FALSE, wait = NULL, what = NULL,
   useragent <- sc_useragent_check(useragent)
   reason <- sc_browser_unavailable_reason()
   if (!is.null(reason)) {
-    stop(sc_error("safeconduct_unavailable", paste0(
-      "'", url, "' needs a browser, and no browser can be opened here: ",
-      reason, ".")))
+    stop(sc_error("safeconduct_unavailable", sc_browser_advice(reason, url)))
   }
   mode <- sc_headed_mode(headed)
   headed <- identical(mode, "headed")

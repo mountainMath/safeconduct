@@ -66,6 +66,40 @@ browser_available <- function() {
   structure(is.null(reason), reason = reason)
 }
 
+#' What to tell a person when no browser can be opened
+#'
+#' One line of advice for when [browser_available()] is `FALSE`, saying what
+#' is missing and how to put it right, for a package that uses safeconduct
+#' to show its users. It is the advice safeconduct's own errors give, so the
+#' wording is the same whichever package shows it.
+#'
+#' @param url Optionally, the URL that needs the browser, to name its host.
+#' @return A string, or `NULL` when a browser can be opened.
+#' @examples
+#' browser_advice("https://www12.statcan.gc.ca/")
+#' if (!browser_available()) message(browser_advice())
+#' @export
+browser_advice <- function(url = NULL) {
+  reason <- sc_browser_unavailable_reason()
+  if (is.null(reason)) return(NULL)
+  sc_browser_advice(reason, url)
+}
+
+# The advice itself, for a known `reason` from
+# `sc_browser_unavailable_reason()`. The option is the person's own doing,
+# or a calling package's, so it is named and nothing more is suggested.
+sc_browser_advice <- function(reason, url = NULL) {
+  what <- if (is.null(url)) "A browser is needed here"
+          else paste0("'", sc_url_host(url), "' needs a browser")
+  if (grepl("safeconduct.browser", reason, fixed = TRUE))
+    return(paste0(what, ", and opening one is switched off by ",
+                  "`options(safeconduct.browser = FALSE)`."))
+  paste0(what, ", and no Chrome or Chromium was found. Install Google Chrome ",
+         "(https://www.google.com/chrome/) or Chromium, or set the ",
+         "`CHROMOTE_CHROME` environment variable to the path of one ",
+         "installed somewhere unusual.")
+}
+
 sc_browser_unavailable_reason <- function() {
   if (!isTRUE(getOption("safeconduct.browser", TRUE)))
     return("the `safeconduct.browser` option is FALSE")
@@ -416,7 +450,10 @@ sc_wait_pass <- function(session, url, timeout) {
     if (Sys.time() > deadline) {
       stop(sc_error("safeconduct_not_passed", paste0(
         "The browser check at '", sc_url_host(url), "' was not passed within ",
-        timeout, " seconds."), reason = "timeout"))
+        timeout, " seconds. A host may tighten its check after a burst of ",
+        "requests from one address, the browser's and plain ones alike; try ",
+        "again in a while, or with `headed = TRUE` so that a person can click ",
+        "it."), reason = "timeout"))
     }
   }
 }

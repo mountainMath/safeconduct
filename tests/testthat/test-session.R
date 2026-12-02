@@ -125,7 +125,7 @@ test_that("a session that cannot open its browser again says why", {
   x$chrome$session$active <- FALSE
   local_mocked_bindings(sc_browser_unavailable_reason = function() "no Chrome here")
   expect_error(read_page("https://example.org/feed.json", session = x$s, quiet = TRUE),
-               "no Chrome here", class = "safeconduct_unavailable")
+               "no Chrome or Chromium was found", class = "safeconduct_unavailable")
   local_mocked_bindings(sc_browser_unavailable_reason = function() NULL,
                         sc_wait_pass = function(session, url, timeout)
                           stop(sc_error("safeconduct_not_passed", "nope", reason = "blocked")))

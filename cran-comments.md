@@ -34,7 +34,12 @@ https is read over https, a file URL on a host whose root redirects elsewhere
 is read from the host's own `robots.txt` page, and an interrupt or error
 while a browser is being opened no longer leaves Chrome running.
 
-There are no changes to the API or the dependencies.
+For packages that use safeconduct (canpumf, cancensus), the error classes
+are now documented as a stable interface, the documentation says how a burst
+of plain requests can make a host tighten its check, and one new exported
+function, `browser_advice()`, gives the line to show a user when no browser
+can be opened. There are no other changes to the API, and none to the
+dependencies.
 
 ## For the reviewer
 
@@ -46,21 +51,23 @@ precomputed, and nothing is written outside `tempdir()` other than the
 
 ## Test environments
 
-<!-- update after the final checks -->
-
 * local macOS (aarch64-apple-darwin23), R 4.6.1, `R CMD check --as-cran`
-* win-builder, R-release and R-devel
-* R-hub, `linux` (R-devel on Ubuntu) and `ubuntu-release`
+* win-builder, R-release (R 4.6.2) and R-devel (2026-11-17 r90926)
+* R-hub, `linux` (R-devel 2026-11-30 r91009 on Ubuntu) and `ubuntu-release`
+  (R 4.6.2)
 
 ## R CMD check results
 
-<!-- update after the final checks -->
-
 0 errors | 0 warnings | 0 notes
+
+win-builder reported the README's R-CMD-check badge link
+(https://github.com/mountainMath/safeconduct/actions/workflows/R-CMD-check.yaml)
+as a 404: the workflow had been added on a branch, and GitHub shows a
+workflow's page only once it is on the default branch. It has since been
+merged and the link resolves.
 
 ## Reverse dependencies
 
 * cancensus (Suggests, `>= 0.1.0`): checked against 0.1.1, no new problems.
-  <!-- confirm -->
 * canpumf 0.7.0, submitted together with this release, suggests safeconduct;
   the version on CRAN (0.6.0) does not use it.

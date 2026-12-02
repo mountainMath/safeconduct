@@ -1,5 +1,20 @@
 # safeconduct 0.1.1
 
+* `browser_advice()` gives one line telling the person what is missing when
+  no browser can be opened here, and how to put it right, for a calling
+  package to show; the `safeconduct_unavailable` error now says the same
+  (#2).
+
+* The error classes are documented as a stable interface, under "Errors" in
+  `?fetch`, `?read_page`, `?clearance`, `?download_in_browser` and
+  `?browser_session`, with how a calling package catches them (#2).
+
+* The documentation now says that a host behind Cloudflare may tighten its
+  check after a burst of requests from one address, the caller's own plain
+  requests included, and the error for a check not passed in time suggests
+  trying again later or with `headed = TRUE` (#2). `?probe` says that it is
+  the one-request way to find out whether a host needs a browser.
+
 * Closing a browser no longer writes an "[error] handle_read_frame error:
   websocketpp.transport:7 (End of File)" line to the console. Chrome was
   left to drop the connection when it quit, and the websocket library reports

@@ -31,6 +31,7 @@ reference:
   - is_challenge
   - is_block
   - browser_available
+  - browser_advice
 - title: Package
   contents:
   - safeconduct-package

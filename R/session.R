@@ -23,7 +23,9 @@
 #' @param url A URL on the host. `headed` and `useragent` hold for the
 #'   session's life.
 #' @return A `safeconduct_session`, whose `clearance` is what [clearance()]
-#'   would return. Errors as [fetch()]'s.
+#'   would return. For the errors raised, see "Errors" below.
+#' @inheritSection fetch Errors
+#' @inheritSection fetch When a host tightens its check
 #' @examples
 #' \dontrun{
 #' s <- browser_session("https://results.vancouver.ca/")
