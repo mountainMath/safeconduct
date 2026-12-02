@@ -13,3 +13,4 @@
 ^\.git-blame-ignore-revs$
 ^cran-comments\.md$
 ^notes$
+^CRAN-SUBMISSION$
