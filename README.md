@@ -2,6 +2,7 @@
 
 <!-- badges: start -->
 [![CRAN status](https://www.r-pkg.org/badges/version/safeconduct)](https://CRAN.R-project.org/package=safeconduct)
+[![R-CMD-check](https://github.com/mountainMath/safeconduct/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/mountainMath/safeconduct/actions/workflows/R-CMD-check.yaml)
 <!-- badges: end -->
 
 Fetch files and pages through a real browser when a plain request is refused.
