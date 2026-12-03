@@ -157,7 +157,12 @@ test_that("a browser download lands at its destination", {
   expect_false(file.exists(file.path(dir, "g1")))
   expect_true("navigate:https://example.org/file.zip" %in% s$calls)
   # The browser lands the file under tempdir(), not next to the destination.
-  expect_identical(s$download_dir, file.path(tempdir(), "safeconduct"))
+  # Chrome is handed the normalized form of that path, so the comparison
+  # normalizes too: macOS resolves /var to /private/var, and Windows expands
+  # 8.3 short names and turns the slashes into backslashes.
+  expect_identical(s$download_dir,
+                   normalizePath(file.path(tempdir(), "safeconduct"),
+                                 winslash = "\\", mustWork = TRUE))
   expect_false(file.exists(file.path(s$download_dir, "g1")))
 })
 
