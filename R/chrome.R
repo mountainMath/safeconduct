@@ -539,7 +539,9 @@ sc_check_note <- function(headed, fallback = FALSE) {
 sc_download_dir <- function() {
   dir <- file.path(tempdir(), "safeconduct")
   if (!dir.exists(dir)) dir.create(dir)
-  dir
+  # Chrome wants an absolute path in its own form: on Windows, backslashes
+  # only (`tempdir()` mixes in a slash) and no 8.3 short names.
+  normalizePath(dir, winslash = "\\", mustWork = TRUE)
 }
 
 # Move a finished download into place: a rename where the two are on one
