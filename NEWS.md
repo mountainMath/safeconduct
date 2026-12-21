@@ -12,6 +12,14 @@
   only when headless Chrome does not get through the check at all, as for a
   file (#6).
 
+* `fetch()` in the browser saves a page it is served at the URL itself
+  rather than refusing it as "a page, not the file", when the URL names a
+  page (`.html`, `.cfm`, `.php` and the like) or `destfile` ends in `.html`
+  or `.htm`. A document Chrome shows instead of downloading, such as JSON or
+  plain text, is saved byte for byte rather than waited on for two minutes.
+  And Chrome now downloads a PDF instead of opening it in its viewer, where
+  `fetch()` waited for a download that never began (#6).
+
 * `read_page()` no longer returns a browser check as if it were the page.
   A refusal that opening the page does not get past (a URL Chrome would
   download rather than show), or a block page, used to come back as an

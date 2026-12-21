@@ -324,6 +324,92 @@ test_that("a page where a file was expected is an error after a grace", {
                "page \\(status 404\\)", class = "safeconduct_download_error")
 })
 
+test_that("a page that is the URL's own answer is saved, not refused", {
+  # www12's guides are .cfm pages; fetch() passed the check at one, was
+  # served it with a 200, and threw it away (#6).
+  dir <- withr::local_tempdir()
+  dest <- file.path(dir, "guide.html")
+  url <- "https://example.org/ref/guide-eng.cfm"
+  page <- "<html><body>Comparability over time</body></html>"
+  s <- fake_session(bodies = list(p1 = page), events = list(
+    doc_event(403, challenge_headers, requestId = "c1",
+              url = paste0(url, "?__cf_chl_rt_tk=x")),
+    doc_event(200, list(`content-type` = "text/html; charset=UTF-8"),
+              requestId = "p1", url = url)))
+  msgs <- capture_messages(sc_browser_download(s, url, dest, headed = FALSE))
+  expect_match(paste(msgs, collapse = ""), "as a page to show, not a download; saving")
+  expect_identical(readChar(dest, 1e4), page)
+  # Nothing of the package's is left beside the destination.
+  expect_identical(list.files(dir), "guide.html")
+
+  # A URL that names no page: the page is saved when `destfile` asks for HTML,
+  # and otherwise refused after the grace, saying how to ask for it.
+  local_mocked_bindings(sc_page_grace = function() 0.6)
+  url <- "https://example.org/download?id=1"
+  ev <- function() list(doc_event(200, list(`content-type` = "text/html"),
+                                  requestId = "p1", url = url))
+  s <- fake_session(bodies = list(p1 = page), events = ev())
+  sc_browser_download(s, url, file.path(dir, "p.htm"), quiet = TRUE)
+  expect_identical(readChar(file.path(dir, "p.htm"), 1e4), page)
+  s <- fake_session(bodies = list(p1 = page), events = ev())
+  expect_error(sc_browser_download(s, url, file.path(dir, "d.zip"), quiet = TRUE),
+               "page \\(status 200\\), not the file.*\\.html extension",
+               class = "safeconduct_download_error")
+  expect_false(file.exists(file.path(dir, "d.zip")))
+
+  # A page at a URL that names another kind of file, or off a redirect, is
+  # not the file.
+  url <- "https://example.org/data.zip"
+  s <- fake_session(bodies = list(p1 = page), events = list(
+    doc_event(200, list(`content-type` = "text/html"), requestId = "p1", url = url)))
+  expect_error(sc_browser_download(s, url, file.path(dir, "data.zip"), quiet = TRUE),
+               "not the file\\.$", class = "safeconduct_download_error")
+  s <- fake_session(bodies = list(p1 = page), events = list(
+    doc_event(200, list(`content-type` = "text/html"), requestId = "p1",
+              url = "https://example.org/landing.html")))
+  expect_error(sc_browser_download(s, "https://example.org/guide.cfm",
+                                   file.path(dir, "g.html"), quiet = TRUE),
+               "not the file", class = "safeconduct_download_error")
+  expect_false(file.exists(file.path(dir, "g.html")))
+})
+
+test_that("a document the browser shows rather than downloads is saved as sent", {
+  # Chrome shows JSON and text instead of downloading them; the download
+  # waited two minutes for data and failed.
+  dir <- withr::local_tempdir()
+  url <- "https://example.org/data.json"
+  s <- fake_session(bodies = list(j1 = '{"a":"caf\u00e9"}'), events = list(
+    doc_event(200, list(`content-type` = "application/json"), requestId = "j1",
+              url = url)))
+  sc_browser_download(s, url, file.path(dir, "data.json"), quiet = TRUE)
+  expect_identical(readBin(file.path(dir, "data.json"), "raw", 100),
+                   charToRaw(enc2utf8('{"a":"caf\u00e9"}')))
+
+  # Text Chrome decoded as windows-1252 goes back to the bytes it was sent.
+  url <- "https://example.org/latin.txt"
+  s <- fake_session(read = function(expr) "windows-1252",
+                    bodies = list(t1 = "caf\u00e9\n"), events = list(
+    doc_event(200, list(`content-type` = "text/plain"), requestId = "t1", url = url)))
+  sc_browser_download(s, url, file.path(dir, "latin.txt"), quiet = TRUE)
+  expect_identical(readBin(file.path(dir, "latin.txt"), "raw", 100),
+                   as.raw(c(0x63, 0x61, 0x66, 0xe9, 0x0a)))
+
+  # A PDF is downloaded, not taken from the viewer: the loop keeps waiting.
+  url <- "https://example.org/guide.pdf"
+  s <- fake_session(bodies = list(v1 = "<!doctype html>viewer"), events = list(
+    doc_event(200, list(`content-type` = "application/pdf"), requestId = "v1", url = url),
+    dl_event("completed", "g1", 10, 10)))
+  sc_browser_download(s, url, file.path(dir, "guide.pdf"), quiet = TRUE)
+  expect_identical(readLines(file.path(dir, "guide.pdf")), "data")
+})
+
+test_that("the throwaway profile has Chrome download PDFs", {
+  profile <- withr::local_tempdir()
+  sc_write_preferences(profile)
+  prefs <- jsonlite::read_json(file.path(profile, "Default", "Preferences"))
+  expect_true(prefs$plugins$always_open_pdf_externally)
+})
+
 test_that("a cancelled browser download is an error and leaves nothing", {
   dir <- withr::local_tempdir()
   dest <- file.path(dir, "file.zip")

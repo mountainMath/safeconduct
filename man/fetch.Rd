@@ -61,6 +61,14 @@ left there until it is through: a check run with the window behind
 something else is reissued on every click. A
 file downloaded in the browser lands under \code{\link[=tempdir]{tempdir()}} and is moved to
 \code{destfile} when complete.
+
+A URL may be a page rather than a file. Where the browser is served a
+page to show instead of a download, the page is saved when the URL names
+a page (\code{.html}, \code{.cfm}, \code{.php} and the like) or \code{destfile} ends in
+\code{.html} or \code{.htm}; a page at a URL that names a file of another kind, or
+one the browser was redirected to, is an error, since it is not the file.
+A document Chrome would show rather than download, such as JSON or plain
+text, is saved as it was sent, and a PDF is downloaded rather than shown.
 }
 \section{Requirements}{
 

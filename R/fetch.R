@@ -40,6 +40,14 @@ sc_clearance_cache <- new.env(parent = emptyenv())
 #' file downloaded in the browser lands under [tempdir()] and is moved to
 #' `destfile` when complete.
 #'
+#' A URL may be a page rather than a file. Where the browser is served a
+#' page to show instead of a download, the page is saved when the URL names
+#' a page (`.html`, `.cfm`, `.php` and the like) or `destfile` ends in
+#' `.html` or `.htm`; a page at a URL that names a file of another kind, or
+#' one the browser was redirected to, is an error, since it is not the file.
+#' A document Chrome would show rather than download, such as JSON or plain
+#' text, is saved as it was sent, and a PDF is downloaded rather than shown.
+#'
 #' @section Requirements:
 #' Chrome or Chromium, found by [chromote::find_chrome()]; the
 #' `CHROMOTE_CHROME` environment variable points at one somewhere unusual,

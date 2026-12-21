@@ -163,6 +163,25 @@ sc_devtools_port <- function(profile, proc = NULL, timeout = 15) {
        call. = FALSE)
 }
 
+# The throwaway profile's preferences, written before Chrome starts. Chrome
+# shows a PDF in its viewer rather than downloading it, and the escorted
+# download then waited for a download that never began, while the person at
+# the window looked at the file (www12.statcan.gc.ca, December 2026, issue
+# #6). Nor can the shown PDF be taken from the network log: what
+# `Network.getResponseBody` hands back for it is the viewer's own few
+# hundred bytes of HTML, not the file (checked against Chrome with a 22 MB
+# PDF). With `always_open_pdf_externally` Chrome downloads a PDF like any
+# other file, and a page opened with downloads denied reports it as a
+# download (`isDownload`), as it does a ZIP. This is the setting behind
+# "Download PDFs" in Chrome's settings; it changes what Chrome does with a
+# PDF it has been sent, not anything a server sees.
+sc_write_preferences <- function(profile) {
+  dir <- file.path(profile, "Default")
+  dir.create(dir, showWarnings = FALSE, recursive = TRUE)
+  writeLines('{"plugins":{"always_open_pdf_externally":true}}',
+             file.path(dir, "Preferences"))
+}
+
 # Start Chrome and attach a DevTools session to it. Returns a list with the
 # `session` (a `chromote::ChromoteSession`), `headed` (whether a window is on
 # screen) and `close()`, which shuts everything down and removes the profile.
@@ -181,6 +200,7 @@ sc_devtools_port <- function(profile, proc = NULL, timeout = 15) {
 sc_launch_chrome <- function(headed = TRUE) {
   profile <- tempfile("safeconduct-chrome-")
   dir.create(profile)
+  sc_write_preferences(profile)
   proc <- processx::process$new(
     chromote::find_chrome(),
     c(if (!headed) "--headless",
@@ -495,10 +515,12 @@ print.safeconduct_clearance <- function(x, ...) {
 # The main frame's documents are watched as well: a check at the file's URL
 # runs and the download follows, a check still running after its wait and a
 # block page end the attempt as `safeconduct_not_passed` (the check with
-# `reason = "timeout"`, so that a caller may open a window instead), and an
-# HTML page that starts no download within fifteen seconds is a
-# `safeconduct_download_error` -- the server answered with a page, not the
-# file.
+# `reason = "timeout"`, so that a caller may open a window instead). A page
+# or document the browser shows instead of downloading is saved when it is
+# the URL's own answer and plausibly what was asked for (see
+# `sc_shown_document()`); an HTML page that is not, and starts no download
+# within fifteen seconds, is a `safeconduct_download_error` -- the server
+# answered with a page, not the file.
 sc_page_grace <- function() 15
 
 # How long a check at the file's URL may run before the download is given up
@@ -626,11 +648,27 @@ sc_browser_download <- function(session, url, destfile, quiet = FALSE,
                       "within ", sc_check_wait(headed), " seconds."),
                "safeconduct_not_passed", reason = "timeout")
         }
-      } else if (identical(kind, "page") && grepl("html", w$doc$type %||% "")) {
+      } else if (identical(kind, "page")) {
         page_since <- page_since %||% now
-        if (sc_secs_since(page_since, now) > sc_page_grace()) {
+        keep <- sc_shown_document(w$doc, url, destfile)
+        if (identical(keep, "save")) {
+          got <- tryCatch(
+            session$Network$getResponseBody(requestId = w$doc$requestId),
+            error = function(e) NULL)
+          if (!is.null(got$body)) {
+            sc_message(quiet, "  The browser was served '", url, "' as a ",
+                       if (grepl("html", w$doc$type)) "page" else "document",
+                       " to show, not a download; saving what it was sent.")
+            if (!sc_save_document(session, got, dir, destfile))
+              fail("the file could not be moved into place.")
+            return(invisible(destfile))
+          }
+        } else if (sc_secs_since(page_since, now) > sc_page_grace()) {
           fail(paste0("the server answered with a page (status ",
-                      w$doc$status, "), not the file."))
+                      w$doc$status, "), not the file.",
+                      if (identical(keep, "named")) paste0(
+                        " If the page is what is wanted, give `destfile` an ",
+                        ".html extension, or read it with read_page().")))
         }
       }
     }
@@ -654,6 +692,95 @@ sc_browser_download <- function(session, url, destfile, quiet = FALSE,
     fail("the file could not be moved into place.")
   }
   invisible(destfile)
+}
+
+# What the escorted download does with a document the browser shows rather
+# than downloads. The download loop used to wait only for a download, and
+# give up on an HTML page after `sc_page_grace()` seconds, the grace being
+# for an interstitial that starts the download itself. But a URL may be a
+# page: www12.statcan.gc.ca's guides are `.cfm` pages, and `fetch()` of one
+# passed the check at its URL, was served the page with a 200, and threw it
+# away as "a page, not the file" (issue #6). And Chrome shows a JSON
+# document, plain text or an image rather than downloading it, so a
+# download of one waited two minutes for data and failed.
+#
+# So a document the server answers the URL itself with, a 2xx not off a
+# redirect, is saved as what was sent:
+#
+#   "save"   a document Chrome shows that is not HTML; or an HTML page when
+#            the URL names a page (`.html`, `.cfm`, `.php` and the like) or
+#            `destfile` is given an `.html` or `.htm` extension, which says
+#            the page is what is wanted
+#   "named"  an HTML page at a URL that names no page: it may be an
+#            interstitial that starts the download, or a page where a file
+#            was expected, so the grace holds and the old error follows,
+#            saying how to ask for the page
+#   "wait"   anything else -- a redirect elsewhere, an error status, a URL
+#            that names another kind of file (`.zip`, `.csv`) -- the grace,
+#            then the old error.
+#
+# A PDF is never shown: the profile has Chrome download it (see
+# `sc_write_preferences()`).
+sc_shown_document <- function(doc, url, destfile) {
+  status <- as.integer(doc$status)
+  if (status < 200L || status >= 300L) return("wait")
+  if (!sc_same_resource(doc$url %||% url, url)) return("wait")
+  type <- doc$type %||% ""
+  if (grepl("pdf", type)) return("wait")
+  if (!grepl("html", type)) return("save")
+  page_ext <- c("html", "htm", "xhtml", "shtml", "cfm", "php", "asp", "aspx",
+                "jsp")
+  if (sc_url_ext(url) %in% page_ext ||
+      tolower(tools::file_ext(destfile)) %in% c("html", "htm", "xhtml"))
+    return("save")
+  if (!nzchar(sc_url_ext(url))) return("named")
+  "wait"
+}
+
+# The extension of a URL's path, lower case, or "".
+sc_url_ext <- function(url) {
+  path <- sub("[?#].*$", "", sub("^[a-z]+://[^/]*", "", url, ignore.case = TRUE))
+  tolower(tools::file_ext(path))
+}
+
+# Are two URLs the same resource? The scheme is not compared, since a host
+# may move the browser from http to https, nor Cloudflare's own `__cf_chl_`
+# parameters, which a passed check may leave on the URL it loads again.
+sc_same_resource <- function(a, b) {
+  norm <- function(u) {
+    u <- sub("#.*$", "", sub("^[a-z]+://", "", u, ignore.case = TRUE))
+    u <- gsub("([?&])__cf_chl_[^&]*(&|$)", "\\1", u)
+    sub("[?&]+$", "", u)
+  }
+  identical(norm(a), norm(b))
+}
+
+# Write a shown document's body, from `Network.getResponseBody`, to
+# `destfile`, by way of `dir`. A binary body comes as base64 and is the
+# bytes sent. A text body comes decoded, to be turned back into the bytes
+# sent: Chrome decodes with the charset the header or the page names, or
+# else one it guesses (windows-1252 for an undeclared Latin-1 text file),
+# and says which in `document.characterSet`; encoding the text in that
+# charset again gives back the bytes, checked against Chrome for UTF-8 and
+# windows-1252 HTML, text and JSON. Returns whether the file is in place.
+sc_save_document <- function(session, got, dir, destfile) {
+  if (isTRUE(got$base64Encoded)) {
+    bytes <- jsonlite::base64_dec(got$body)
+  } else {
+    cs <- tryCatch(
+      session$Runtime$evaluate("document.characterSet")$result$value,
+      error = function(e) NULL)
+    bytes <- NULL
+    if (is.character(cs) && length(cs) == 1L && nzchar(cs) &&
+        !identical(toupper(cs), "UTF-8"))
+      bytes <- iconv(got$body, "UTF-8", cs, toRaw = TRUE)[[1]]
+    if (is.null(bytes)) bytes <- charToRaw(enc2utf8(got$body))
+  }
+  from <- tempfile("page-", tmpdir = dir)
+  writeBin(bytes, from)
+  if (sc_move_file(from, destfile)) return(TRUE)
+  unlink(from)
+  FALSE
 }
 
 # Reading a resource in the browser.
