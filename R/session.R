@@ -21,7 +21,9 @@
 #'
 #' @inheritParams clearance
 #' @param url A URL on the host. `headed` and `useragent` hold for the
-#'   session's life.
+#'   session's life, except that a headless session in the default auto
+#'   mode moves to a window when headless Chrome does not get through a
+#'   check at all.
 #' @return A `safeconduct_session`, whose `clearance` is what [clearance()]
 #'   would return. For the errors raised, see "Errors" below.
 #' @inheritSection fetch Errors
@@ -129,15 +131,38 @@ sc_session_do <- function(session, fn, quiet = FALSE) {
 # Read in the session's browser. The page reads same-origin only, so the URL
 # has to be on the session's host, and the tab is first brought onto the
 # URL's origin when the host's root sent it elsewhere (see `sc_anchor()`).
-# A response that is a check or a block means the host wants the browser
-# checked again: the check is passed at the root, the tab anchored again,
-# and the read made once more. A read refused again after that is not
-# returned as the host's answer but raised as `safeconduct_not_passed`, with
-# `reason` "challenged" or "blocked" (see `sc_checked_read()`; no window is
-# opened for it). Before, the second refusal came back as a 403 response,
-# and a caller retrying on a 403 sent the window through the check over and
-# over, which looked to the person at it like an endless loop
-# (www12.statcan.gc.ca, issue #6).
+# A read the host answers with its check is made again by opening the page,
+# which runs the check where the page's own request cannot (see
+# `sc_checked_read()`); a refusal that stands after that is raised as
+# `safeconduct_not_passed`, not returned as the host's answer. Before, the
+# check page came back as a 403 response, and a caller retrying on a 403
+# sent the window through the check over and over, which looked to the
+# person at it like an endless loop (www12.statcan.gc.ca, issue #6).
+#
+# Once a host has refused the page's own request and served the page opened
+# in the tab, the session opens every later page on that host without
+# trying the request first: at www12.statcan.gc.ca every `fetch()` after a
+# browser's first is refused (canivt's measurements, November 2026), so the
+# request only costs a round trip. A URL Chrome would download instead of
+# show is still read with a request, as are all reads on a host that never
+# refused one.
+#
+# Opening the page does not spare it the check. www12 ran its check again
+# at the URL of every page a session opened, and headless Chrome took 125
+# to 130 seconds to pass each one with nothing clicked (five guide pages,
+# December 2026, testing the fix for issue #6). A window had passed the
+# same check in about 25 seconds in single `fetch()` calls, so a version of
+# this function moved a headless session to a window after one slow page.
+# In the window the check then wanted the box clicked on every page. Slow
+# with no one needed beats quick with a click a page, so a session stays as
+# it was opened.
+#
+# The clearance the session holds is taken again after a page is opened,
+# since a check passed there may have renewed it.
+#
+# A headless session in auto mode that does not get through the check
+# opening the page runs is reopened with a window and the read made there,
+# as `fetch()` does for a file in a session.
 sc_session_read <- function(session, url, quiet = FALSE, timeout = 120) {
   s <- sc_session_check(session)
   if (!identical(sc_url_host(url), s$host))
@@ -146,13 +171,38 @@ sc_session_read <- function(session, url, quiet = FALSE, timeout = 120) {
          call. = FALSE)
   sc_session_do(s, quiet = quiet, function(chrome) {
     s$clearance <- sc_anchor(chrome$session, url) %||% s$clearance
-    r <- sc_browser_read(chrome$session, url, timeout = timeout)
-    refusal <- sc_read_refusal(r)
-    if (is.null(refusal)) return(r)
-    sc_message(quiet, "'", s$host, "' is asking the escort for a check again; ",
-               "passing it.")
-    s$clearance <- sc_wait_pass(chrome$session, s$root, s$wait)
-    s$clearance <- sc_anchor(chrome$session, url) %||% s$clearance
-    sc_checked_read(chrome$session, url, timeout = timeout)
+    fallback <- !chrome$headed && identical(s$mode, "auto")
+    read <- function(chrome, headed, fallback) {
+      out <- NULL
+      if (isTRUE(s$open_pages))
+        out <- sc_navigate_read(chrome$session, url, timeout = timeout,
+                                headed = headed, quiet = quiet,
+                                fallback = fallback)
+      opened <- !is.null(out)
+      if (!opened) {
+        out <- sc_checked_read(chrome$session, url, timeout = timeout,
+                               headed = headed, quiet = quiet,
+                               fallback = fallback)
+        opened <- isTRUE(attr(out, "opened"))
+        attr(out, "opened") <- NULL
+        if (opened) s$open_pages <- TRUE
+      }
+      if (opened)
+        s$clearance <- tryCatch(sc_snapshot_clearance(chrome$session, url),
+                                error = function(e) s$clearance)
+      attributes(out) <- attributes(out)["names"]
+      out
+    }
+    tryCatch(
+      read(chrome, chrome$headed, fallback),
+      safeconduct_not_passed = function(e) {
+        if (!fallback || !identical(e$reason, "timeout")) stop(e)
+        s$headed <- TRUE
+        sc_session_reopen(s, quiet, why = paste0(
+          "Headless Chrome did not get through the check at the page's URL ",
+          "on '", s$host, "'; opening a window for the session."))
+        s$clearance <- sc_anchor(s$chrome$session, url) %||% s$clearance
+        read(s$chrome, TRUE, FALSE)
+      })
   })
 }

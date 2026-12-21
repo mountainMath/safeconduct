@@ -524,13 +524,18 @@ sc_secs_since <- function(then, now = sc_now()) {
 
 # What is said when a check turns up at the file's URL. `fallback` says
 # whether a window follows should headless Chrome not get through in time.
-sc_check_note <- function(headed, fallback = FALSE) {
-  paste0("  The server is asking for a browser check at the file's URL first; ",
+# `what` is "file" for a download and "page" for a read made by opening the
+# page (`sc_navigate_read()`).
+sc_check_note <- function(headed, fallback = FALSE, what = "file") {
+  paste0("  The server is asking for a browser check at the ", what, "'s URL first; ",
     if (headed) paste0("if it shows a \"Verify you are human\" box, click the box ",
-                       "and leave the window in front until the file is through.")
+                       "and leave the window in front until the ", what,
+                       " is through.")
     else paste0("headless Chrome passes it without a click, but it may take ",
                 "two minutes.\n  If it has not passed by then, ",
-                if (fallback) "a window is opened." else "the download fails."))
+                if (fallback) "a window is opened."
+                else if (what == "file") "the download fails."
+                else "the read fails."))
 }
 
 # Where the browser lands files before they are moved into place: under
@@ -667,14 +672,17 @@ sc_browser_download <- function(session, url, destfile, quiet = FALSE,
 # fact never been on the host at all, and the clearance it handed over held
 # no cookies of the host's. `sc_anchor()` therefore loads the URL itself
 # when the tab has ended on another origin, and waits only until the tab is
-# on the URL's origin, not until any check there is passed: Cloudflare
-# checks navigations, not the requests a page makes, and a same-origin
-# `fetch()` from the check page at www150.statcan.gc.ca was served 200 while
-# every navigation there, for twenty seconds and more, got the 403 check in
-# headless Chrome. Waiting for that check to pass would have meant a window
-# and a click for a read that needs neither. A block page there is still a
-# block. The clearance is taken again on the right host, whatever its
-# cookies are by then.
+# on the URL's origin, not until any check there is passed: at
+# www150.statcan.gc.ca Cloudflare checked navigations and not the requests a
+# page makes, and a same-origin `fetch()` from the check page there was
+# served 200 while every navigation, for twenty seconds and more, got the
+# 403 check in headless Chrome. Waiting for that check to pass would have
+# meant a window and a click for a read that needs neither. A block page
+# there is still a block. The clearance is taken again on the right host,
+# whatever its cookies are by then. Other hosts do it the other way round
+# and check the page's requests too (www12.statcan.gc.ca, issue #6); a read
+# answered with the check is then made by opening the page (see "Reading a
+# page by opening it" below).
 #
 # A URL that does not open as a page -- a CSV or a ZIP, one Chrome would
 # download -- leaves the tab where it was. Downloads are denied while it
@@ -908,4 +916,136 @@ sc_browser_read <- function(session, url, timeout = 120) {
   list(url = v$url %||% url, status_code = as.integer(v$status),
        type = tolower(h[["content-type"]] %||% NA_character_),
        headers = h, content = content)
+}
+
+# Reading a page by opening it.
+#
+# `sc_browser_read()` reads with the page's own `fetch()`, which Cloudflare
+# answered without a check at www150.statcan.gc.ca where every navigation was
+# checked (see "Reading a resource in the browser" above). At
+# www12.statcan.gc.ca it is the other way round (December 2026, issue #6):
+# the page's `fetch()` of a page there was answered with the check, a 403
+# carrying `cf-mitigated: challenge`, right after the check had been passed
+# on the root -- and, by canivt's count, every later one from the same
+# browser -- while the same URL opened in a window's tab, as the escorted
+# download does, ran the check, passed it with nothing clicked in about 25
+# seconds, and was served with a 200. A check is a page to run, and a
+# `fetch()` cannot run one; opening the page can, as it does for a person.
+#
+# So a read the host refuses with its check is made again by opening the URL
+# in the tab, as a person would, and waiting on the main frame's document
+# responses (`sc_watch_documents()`) as the download does: a check runs, with
+# the window raised and the same note as for a check at a file's URL, a
+# block page is a block, and the first other document is the host's answer.
+# Its body is taken from the network log with `Network.getResponseBody`,
+# which hands back what the server sent, not the DOM as scripts have left it:
+# status, headers and bytes are the response's, as with the `fetch()` read.
+# The body is there once the document has finished loading, so it is asked
+# for until it comes.
+#
+# Chrome returns a text body already decoded, as a string, and a binary one
+# as base64. The string is kept as UTF-8 bytes, and the charset in `type`
+# and in the `content-type` header is made to say so, since whatever the
+# server declared no longer describes them (`page_html()` and `page_text()`
+# take the declared charset over a `<meta charset>` in the page).
+#
+# A URL that Chrome would download rather than show -- a ZIP, a CSV -- cannot
+# be read this way: downloads are denied while it loads, and `Page.navigate`
+# says it was one (`isDownload`), as in `sc_anchor()`. NULL is returned for
+# it, and the caller says what it knows. The tab is left on the page read,
+# which is on the URL's origin, so a later `fetch()` read is made from there.
+#
+# Returns a list like `sc_browser_read()`'s, or NULL for a URL that is a
+# download. Raises `safeconduct_not_passed` for a block page (`reason`
+# "blocked") or a check still running after `sc_check_wait(headed)` seconds
+# (`reason` "timeout", so that a caller in auto mode may open a window), and
+# `safeconduct_download_error` when no answer came within `timeout` seconds
+# of the check, or the browser went away (`reason` "gone").
+sc_navigate_read <- function(session, url, timeout = 120, headed = FALSE,
+                             quiet = FALSE, fallback = FALSE) {
+  invisible(session$Browser$setDownloadBehavior(behavior = "deny"))
+  w <- sc_watch_documents(session)
+  on.exit(w$stop(), add = TRUE)
+  fail <- function(why, class = "safeconduct_download_error", reason = NULL) {
+    stop(sc_error(class, paste0("Could not read '", url, "' in the browser: ",
+                                why), reason = reason))
+  }
+  # Waited for, so that a URL Chrome would download is known at once; the
+  # reply comes once the response headers are in, the check page's included.
+  nav <- tryCatch(session$Page$navigate(url, timeout_ = sc_page_grace()),
+                  error = function(e) NULL)
+  if (isTRUE(nav$isDownload)) return(NULL)
+  waiting_since <- sc_now()
+  check_since <- NULL
+  pending_since <- NULL
+  told <- FALSE
+  repeat {
+    tryCatch(session$Browser$getVersion(),
+             error = function(e) fail(sc_gone_message(), reason = "gone"))
+    now <- sc_now()
+    kind <- sc_document_kind(session, w)
+    if (identical(kind, "pending")) {
+      pending_since <- pending_since %||% now
+      if (sc_secs_since(pending_since, now) > 3) kind <- "block"
+    } else {
+      pending_since <- NULL
+    }
+    if (identical(kind, "block"))
+      stop(sc_read_refused(url, "blocked", w$doc$status))
+    if (identical(kind, "challenge")) {
+      check_since <- check_since %||% now
+      # The answer is waited for from the end of the check, not its start.
+      waiting_since <- now
+      if (!told) {
+        if (headed) sc_raise(session)
+        sc_message(quiet, sc_check_note(headed, fallback, what = "page"))
+        told <- TRUE
+      }
+      if (sc_secs_since(check_since, now) > sc_check_wait(headed)) {
+        fail(paste0("the browser check at the page's URL was not passed ",
+                    "within ", sc_check_wait(headed), " seconds."),
+             "safeconduct_not_passed", reason = "timeout")
+      }
+    } else if (identical(kind, "page")) {
+      got <- tryCatch(
+        session$Network$getResponseBody(requestId = w$doc$requestId),
+        error = function(e) NULL)
+      if (!is.null(got$body)) return(sc_document_response(w$doc, got, url))
+    }
+    if (sc_secs_since(waiting_since, now) > timeout)
+      fail(paste0("no answer within ", timeout, " seconds."))
+    Sys.sleep(0.25)
+  }
+}
+
+# A main-frame document and its body from `Network.getResponseBody`, shaped
+# like `sc_browser_read()`'s return. See "Reading a page by opening it".
+sc_document_response <- function(doc, got, url) {
+  h <- doc$headers
+  type <- doc$type
+  if (isTRUE(got$base64Encoded)) {
+    content <- jsonlite::base64_dec(got$body)
+  } else {
+    content <- charToRaw(enc2utf8(got$body))
+    if (nzchar(type %||% "")) {
+      type <- sc_with_charset(type, "utf-8")
+      h[["content-type"]] <- type
+    }
+  }
+  # Cloudflare passes a check by loading the URL again, at times with its own
+  # `__cf_chl_` parameters added; those are its business, not the page's
+  # address.
+  final <- doc$url %||% url
+  if (grepl("__cf_chl_", final, fixed = TRUE)) final <- url
+  list(url = final, status_code = as.integer(doc$status),
+       type = if (nzchar(type %||% "")) tolower(type) else NA_character_,
+       headers = h, content = content)
+}
+
+# `type` with its charset parameter set to `charset`, added if it has none.
+sc_with_charset <- function(type, charset) {
+  if (grepl("charset\\s*=", type, ignore.case = TRUE))
+    sub("charset\\s*=\\s*\"?[^\";[:space:]]*\"?", paste0("charset=", charset),
+        type, ignore.case = TRUE)
+  else paste0(type, "; charset=", charset)
 }

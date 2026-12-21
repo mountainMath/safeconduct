@@ -319,36 +319,108 @@ check_read <- function(expr) read_result(403, "<title>Just a moment...</title>",
                                          headers = challenge_headers)
 block_read <- function(expr) read_result(403, block_page, headers = cf_headers)
 
-test_that("read_page() does not return a check the browser's read is answered with", {
+# What opening the page meets: the check, then the page once it is passed.
+check_then_page <- function(type = "text/html; charset=ISO-8859-1") list(
+  doc_event(403, challenge_headers, requestId = "c1",
+            url = "https://example.org/page.cfm?__cf_chl_rt_tk=x"),
+  doc_event(200, list(`content-type` = type), requestId = "p1",
+            url = "https://example.org/page.cfm"))
+
+test_that("read_page() opens the page when the browser's read is answered with the check", {
+  # www12 answered the page's fetch() with the check and served the same
+  # URL opened in the tab once the check had run there (#6).
   reset_cache()
   local_headed(FALSE)
   launched <- logical()
+  ses <- NULL
   local_mocked_bindings(
     sc_probe = challenged,
     sc_browser_unavailable_reason = function() NULL,
     sc_launch_chrome = function(headed) {
       launched <<- c(launched, headed)
-      fake_chrome(fake_session(read = check_read), headed = headed)
+      ses <<- fake_session(read = check_read, events = check_then_page(),
+                           bodies = list(p1 = "<html>caf\u00e9</html>"))
+      fake_chrome(ses, headed = headed)
     },
     sc_wait_pass = function(session, url, timeout) a_clearance(url))
+  msgs <- capture_messages(r <- read_page("https://example.org/page.cfm"))
+  expect_match(paste(msgs, collapse = ""),
+               "page's own request with the browser check; opening the page")
+  expect_match(paste(msgs, collapse = ""), "browser check at the page's URL first")
+  expect_identical(r$status_code, 200L)
+  # Cloudflare's own parameters are not the page's address.
+  expect_identical(r$url, "https://example.org/page.cfm")
+  # Chrome hands the text over decoded; it is kept as UTF-8 and says so.
+  expect_identical(r$type, "text/html; charset=utf-8")
+  expect_identical(r$headers[["content-type"]], "text/html; charset=utf-8")
+  expect_identical(page_text(r), "<html>caf\u00e9</html>")
+  expect_true("navigate:https://example.org/page.cfm" %in% ses$calls)
+  expect_true("deny" %in% ses$calls)
+  # Headless by choice: no window, and the headless browser is not raised.
+  expect_identical(launched, FALSE)
+  expect_false("front" %in% ses$calls)
+  reset_cache()
+})
+
+test_that("a page opened in the browser keeps a binary body's bytes", {
+  doc <- list(requestId = "p1", status = 200, url = "https://example.org/a.pdf",
+              headers = list(`content-type` = "application/pdf"),
+              type = "application/pdf")
+  bytes <- as.raw(c(0x25, 0x50, 0x44, 0x46, 0x00, 0xff))
+  r <- sc_document_response(doc, list(body = jsonlite::base64_enc(bytes),
+                                      base64Encoded = TRUE), doc$url)
+  expect_identical(r$content, bytes)
+  expect_identical(r$type, "application/pdf")
+  expect_identical(r$headers[["content-type"]], "application/pdf")
+})
+
+test_that("read_page() raises a refusal that opening the page does not get past", {
+  reset_cache()
+  local_headed(FALSE)
+  ses <- NULL
+  session <- function(...) local_mocked_bindings(
+    sc_probe = challenged,
+    sc_browser_unavailable_reason = function() NULL,
+    sc_launch_chrome = function(headed) {
+      ses <<- fake_session(...)
+      fake_chrome(ses, headed = headed)
+    },
+    sc_wait_pass = function(session, url, timeout) a_clearance(url),
+    .env = parent.frame())
+
+  # A URL Chrome would download cannot be opened as a page.
+  session(read = check_read, downloads = "page\\.cfm")
   err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE),
                       "check again \\(status 403\\)", class = "safeconduct_not_passed")
   expect_identical(err$reason, "challenged")
   expect_identical(err$status, 403L)
-  # Headless by choice: no window.
-  expect_identical(launched, FALSE)
 
-  local_mocked_bindings(sc_launch_chrome = function(headed)
-    fake_chrome(fake_session(read = block_read), headed = headed))
+  # Opening the page is met with the block page.
+  session(read = check_read, events = list(doc_event(403, cf_headers, requestId = "b1")),
+          bodies = list(b1 = block_page))
   err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE),
                       "block page", class = "safeconduct_not_passed")
   expect_identical(err$reason, "blocked")
+
+  # A block on the page's own request is not tried again by opening the page:
+  # it is a rule about the client.
+  session(read = block_read)
+  err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE),
+                      "block page", class = "safeconduct_not_passed")
+  expect_identical(err$reason, "blocked")
+  expect_false(any(grepl("^navigate:.*page\\.cfm", ses$calls)))
+
+  # The page opened, but no answer came in time.
+  session(read = check_read)
+  err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE, timeout = 0),
+                      "no answer within 0 seconds", class = "safeconduct_download_error")
   reset_cache()
 })
 
-test_that("a refused read opens no window, even by default", {
-  # The refusal is not about headless Chrome (www12, #6): a window would
-  # only cost the person a wait, once per try for a caller that retries.
+test_that("a refused read opens no window unless opening the page needs one", {
+  # The refusal of the page's own request is not about headless Chrome
+  # (www12, #6): a window would only cost the person a wait, once per try
+  # for a caller that retries.
   reset_cache()
   launched <- logical()
   local_mocked_bindings(
@@ -357,13 +429,38 @@ test_that("a refused read opens no window, even by default", {
     sc_browser_unavailable_reason = function() NULL,
     sc_launch_chrome = function(headed) {
       launched <<- c(launched, headed)
-      fake_chrome(fake_session(read = check_read), headed = headed)
+      fake_chrome(fake_session(read = check_read, downloads = "page\\.cfm"),
+                  headed = headed)
     },
     sc_wait_pass = function(session, url, timeout) a_clearance(url))
   err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE),
                       class = "safeconduct_not_passed")
   expect_identical(err$reason, "challenged")
   expect_identical(launched, FALSE)
+
+  # Headless Chrome held at the check opening the page runs: a window is
+  # opened for it, by default, and the page read there.
+  launched <- logical()
+  sessions <- list()
+  local_mocked_bindings(
+    sc_check_wait = function(headed) if (headed) 120 else 0,
+    sc_launch_chrome = function(headed) {
+      launched <<- c(launched, headed)
+      events <- if (headed) check_then_page("text/html")
+                else rep(list(doc_event(403, challenge_headers, requestId = "c1")), 5)
+      ses <- fake_session(read = check_read, events = events,
+                          bodies = list(p1 = "<html></html>"))
+      sessions[[length(sessions) + 1L]] <<- ses
+      fake_chrome(ses, headed = headed)
+    })
+  msgs <- capture_messages(r <- read_page("https://example.org/page.cfm"))
+  expect_match(paste(msgs, collapse = ""),
+               "did not get through the check at the page's URL; opening a window")
+  expect_identical(launched, c(FALSE, TRUE))
+  expect_identical(r$status_code, 200L)
+  expect_identical(rawToChar(r$content), "<html></html>")
+  # The window is raised for its check.
+  expect_true("front" %in% sessions[[2]]$calls)
   reset_cache()
 })
 

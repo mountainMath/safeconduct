@@ -1,17 +1,24 @@
 # safeconduct 0.1.2
 
-* `read_page()` no longer returns a browser check as if it were the page. A
-  host may let the browser through on its root and then answer the read the
-  browser makes with the check again, as www12.statcan.gc.ca did; that answer
-  came back as an ordinary 403 response whose body was the check page. It is
-  now raised as a `safeconduct_not_passed` error with `reason`
-  `"challenged"` (or `"blocked"` for a block page) and the HTTP status in
-  `status`. No window is opened for it, even with `headed = "auto"`: the
-  host refuses these reads in a window as well, and a caller that retries in
-  a fresh browser would otherwise get a window per try. A
-  `browser_session()` read raises the same after passing the check once
-  more, rather than handing back the second refusal, which a caller
-  retrying on a 403 turned into a window going through the check over and
+* `read_page()` reads a page whose host answers the browser's own request
+  for it with the check, as www12.statcan.gc.ca does after letting the
+  browser through on its root: the page is then opened in the browser, the
+  check run there, and the page read from what the browser was sent. A
+  `browser_session()` that has had to do this opens its later pages without
+  trying the request first. Opening a page may still meet the check at its
+  URL: www12 checks every page, and headless Chrome takes about two minutes
+  to pass each one, with nothing clicked; a window there wants the box
+  clicked on every page, so a session stays headless. A window is opened
+  only when headless Chrome does not get through the check at all, as for a
+  file (#6).
+
+* `read_page()` no longer returns a browser check as if it were the page.
+  A refusal that opening the page does not get past (a URL Chrome would
+  download rather than show), or a block page, used to come back as an
+  ordinary 403 response whose body was the check or block page. It is now
+  raised as a `safeconduct_not_passed` error with `reason` `"challenged"`
+  or `"blocked"` and the HTTP status in `status`, so that a caller
+  retrying on a 403 no longer sends a window through the check over and
   over (#6).
 
 # safeconduct 0.1.1

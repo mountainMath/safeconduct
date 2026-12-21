@@ -14,7 +14,9 @@ browser_session(
 }
 \arguments{
 \item{url}{A URL on the host. \code{headed} and \code{useragent} hold for the
-session's life.}
+session's life, except that a headless session in the default auto
+mode moves to a window when headless Chrome does not get through a
+check at all.}
 
 \item{quiet}{Suppress progress messages.}
 

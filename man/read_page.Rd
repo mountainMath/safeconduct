@@ -51,8 +51,16 @@ written to disk, shaped like \code{\link[curl:curl_fetch_memory]{curl::curl_fetc
 route; where only the browser is served, the page the browser holds on
 the host reads it. For a feed read every few minutes, pass a
 \code{\link[=browser_session]{browser_session()}} instead of opening a browser per call; a check the
-host asks for again meanwhile is passed and the read repeated; a read
-still answered with the check after that is an error, not a response.
+host asks for again meanwhile is passed and the read repeated.
+}
+\details{
+A host may let the browser through and still answer the page's own
+request for the URL with its check. The page is then opened in the
+browser instead, as a person would open it, the check run there, and the
+page read from what the browser was sent; a session that has had to do
+this opens its later pages on the host straight away. A read still
+answered with the check after that, or with a block page, is an error,
+not a response.
 }
 \section{Errors}{
 

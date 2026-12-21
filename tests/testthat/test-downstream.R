@@ -15,8 +15,10 @@
 # response (#6), which canivt's retry loop counted on and no test caught.
 
 # A host that wants a browser, and a browser that is let through on its root
-# and then reads `answer` (a value of `read_result()`).
-local_escort <- function(answer, env = parent.frame()) {
+# and then reads `answer` (a value of `read_result()`). `...` goes to
+# `fake_session()`: the documents and bodies opening the page meets, or
+# `downloads` for URLs that cannot be opened as a page.
+local_escort <- function(answer, ..., env = parent.frame()) {
   reset_cache()
   local_mocked_bindings(
     sc_probe = function(url, clearance = NULL)
@@ -25,7 +27,7 @@ local_escort <- function(answer, env = parent.frame()) {
     sc_headed_mode = function(headed = "auto") "headless",
     sc_browser_unavailable_reason = function() NULL,
     sc_launch_chrome = function(headed)
-      fake_chrome(fake_session(read = answer), headed = headed),
+      fake_chrome(fake_session(read = answer, ...), headed = headed),
     sc_wait_pass = function(session, url, timeout) a_clearance(url),
     .env = env)
   withr::defer(reset_cache(), envir = env)
@@ -124,11 +126,31 @@ test_that("downstream canivt: a refused read is safeconduct_not_passed, reason c
   # returned 403 or 429 (safeconduct 0.1.1 returned the refusal as a 403),
   # and passes e$status on to the escorted download's message. It must not
   # open a window: ivt_read_page() reads up to six times.
-  local_escort(function(expr) refused_read())
+  # Opening the page is no way in either: Chrome would download the URL.
+  local_escort(function(expr) refused_read(), downloads = "a\\.cfm")
   e <- expect_error(read_page("https://example.org/a.cfm", quiet = TRUE),
                     class = "safeconduct_not_passed")
   expect_identical(e$reason, "challenged")
   expect_identical(e$status, 403L)
+})
+
+test_that("downstream canivt: a read served by opening the page is shaped like any other", {
+  # The page's own request is answered with the check, opening the page is
+  # served (www12, #6); ivt_fetch_file() and ivt_fetch_final_url() read the
+  # result as they read a curl response.
+  local_escort(function(expr) refused_read(),
+               events = list(doc_event(200, list(`Content-Type` = "text/html; charset=UTF-8"),
+                                       requestId = "p1", url = "https://example.org/a.cfm")),
+               bodies = list(p1 = "<html></html>"))
+  r <- read_page("https://example.org/a.cfm", quiet = TRUE)
+  expect_named(r, c("url", "status_code", "type", "headers", "content"),
+               ignore.order = TRUE)
+  expect_identical(r$url, "https://example.org/a.cfm")
+  expect_identical(r$status_code, 200L)
+  expect_identical(r$type, "text/html; charset=utf-8")
+  expect_identical(r$headers[["content-type"]], "text/html; charset=utf-8")
+  expect_identical(rawToChar(r$content), "<html></html>")
+  expect_null(attr(r, "browser"))
 })
 
 test_that("downstream canivt: page_html() raises safeconduct_http_error on a non-2xx status", {
@@ -165,7 +187,7 @@ test_that("downstream canpumf: a session reads, and a refused read raises", {
   expect_identical(r$status_code, 200L)
   close(s)
 
-  local_escort(function(expr) refused_read())
+  local_escort(function(expr) refused_read(), downloads = "a\\.cfm")
   s <- browser_session("https://example.org/", quiet = TRUE, headed = FALSE)
   expect_error(read_page("https://example.org/a.cfm", session = s, quiet = TRUE),
                class = "safeconduct_error")
