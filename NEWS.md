@@ -1,5 +1,14 @@
 # safeconduct 0.1.2
 
+* `browser_session()` says whether it passed a check or the host asked for
+  none at its root, so that a session open in seconds does not look as if
+  later pages will be spared the check. A page read behind a check gives a
+  one-time tip at the console that the host checks every page the browser
+  opens, which a session does not shorten (#6).
+
+* The help for `page_text()` says that it returns a page's source, markup
+  and all, and that `xml2::xml_text(page_html(resp))` gives its text (#6).
+
 * `read_page()` reads a page whose host answers the browser's own request
   for it with the check, as www12.statcan.gc.ca does after letting the
   browser through on its root: the page is then opened in the browser, the

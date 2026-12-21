@@ -455,7 +455,10 @@ sc_wait_pass <- function(session, url, timeout) {
       sc_raise(session)
       raised <- TRUE
     }
-    if (identical(kind, "page")) return(sc_snapshot_clearance(session, url))
+    # Whether a check ran is kept on the clearance, so that a session can say
+    # whether it passed one or was asked for none (see `browser_session()`).
+    if (identical(kind, "page"))
+      return(structure(sc_snapshot_clearance(session, url), checked = raised))
     if (identical(kind, "pending")) {
       pending_since <- pending_since %||% sc_now()
       if (sc_secs_since(pending_since) > 3) kind <- "block"
@@ -1082,8 +1085,8 @@ sc_browser_read <- function(session, url, timeout = 120) {
 # it, and the caller says what it knows. The tab is left on the page read,
 # which is on the URL's origin, so a later `fetch()` read is made from there.
 #
-# Returns a list like `sc_browser_read()`'s, or NULL for a URL that is a
-# download. Raises `safeconduct_not_passed` for a block page (`reason`
+# Returns a list like `sc_browser_read()`'s, with a "checked" attribute when
+# the page was behind a check, or NULL for a URL that is a download. Raises `safeconduct_not_passed` for a block page (`reason`
 # "blocked") or a check still running after `sc_check_wait(headed)` seconds
 # (`reason` "timeout", so that a caller in auto mode may open a window), and
 # `safeconduct_download_error` when no answer came within `timeout` seconds
@@ -1137,7 +1140,13 @@ sc_navigate_read <- function(session, url, timeout = 120, headed = FALSE,
       got <- tryCatch(
         session$Network$getResponseBody(requestId = w$doc$requestId),
         error = function(e) NULL)
-      if (!is.null(got$body)) return(sc_document_response(w$doc, got, url))
+      if (!is.null(got$body)) {
+        out <- sc_document_response(w$doc, got, url)
+        # Marked when the page was behind a check, for the tip about hosts
+        # that check every page (`sc_hint_pages()`).
+        if (!is.null(check_since)) attr(out, "checked") <- TRUE
+        return(out)
+      }
     }
     if (sc_secs_since(waiting_since, now) > timeout)
       fail(paste0("no answer within ", timeout, " seconds."))

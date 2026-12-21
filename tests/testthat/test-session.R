@@ -118,6 +118,47 @@ test_that("a session read answered with the check opens the page instead", {
   close(x$s)
 })
 
+test_that("a session says whether its host asked for a check at the root", {
+  # A session open in three seconds on www12.statcan.gc.ca, whose root asks
+  # for no check, looked as if it had passed one (#6).
+  for (checked in c(FALSE, TRUE)) {
+    chrome <- fake_chrome(fake_session(read = read_result()))
+    local_mocked_bindings(
+      sc_browser_unavailable_reason = function() NULL,
+      sc_launch_chrome = function(headed) chrome,
+      sc_wait_pass = function(session, url, timeout)
+        structure(a_clearance(url), checked = checked))
+    msgs <- capture_messages(s <- browser_session("https://example.org/", headed = TRUE))
+    expect_match(paste(msgs, collapse = ""),
+                 if (checked) "Passed; the session is open"
+                 else "asked for no browser check at its root")
+    expect_identical(capture_messages(close(s)), character())
+  }
+})
+
+test_that("a session read behind a check says the host checks every page", {
+  reset_hints()
+  local_mocked_bindings(sc_interactive = function() TRUE,
+                        sc_stack_envs = function() list(globalenv()))
+  check <- function(expr) read_result(403, "<title>Just a moment...</title>",
+                                      headers = challenge_headers)
+  page <- function(id) doc_event(200, list(`content-type` = "text/html"),
+                                 requestId = id, url = "https://example.org/page.cfm")
+  ses <- fake_session(read = check, bodies = list(p1 = "<html></html>", p2 = "<html></html>"),
+    events = list(list(), doc_event(403, challenge_headers, requestId = "c1"), page("p1"),
+                  list(), doc_event(403, challenge_headers, requestId = "c2"), page("p2")))
+  x <- local_session(ses)
+  msgs <- paste(capture_messages(
+    read_page("https://example.org/page.cfm", session = x$s)), collapse = "")
+  expect_match(msgs, "Tip: 'example.org' checks every page the browser opens")
+  # Once per host.
+  msgs <- paste(capture_messages(
+    read_page("https://example.org/page.cfm", session = x$s)), collapse = "")
+  expect_no_match(msgs, "checks every page")
+  close(x$s)
+  reset_hints()
+})
+
 test_that("a session read refused after opening the page too is an error", {
   answer <- read_result(403, "<title>Just a moment...</title>",
                         headers = challenge_headers)

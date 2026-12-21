@@ -87,6 +87,20 @@ sc_hint <- function(hints, key, ...) {
   invisible(TRUE)
 }
 
+# The tip for a host that checks every page the browser opens, not only the
+# first: www12.statcan.gc.ca held headless Chrome about two minutes at the
+# check for every page, in a session or not (December 2026, issue #6), and a
+# session that returned in seconds looked as if it would spare the pages
+# that. It replaces the session tip for such a host, since a session saves
+# nothing there.
+sc_hint_pages <- function(hints, url) {
+  host <- sc_url_host(url)
+  sc_hint(hints, paste0("pages:", host),
+    "'", host, "' checks every page the browser opens, not only the first, ",
+    "so each page waits for its own check, which can take two minutes ",
+    "headless; a browser_session() does not spare a page that.")
+}
+
 # The session tip, for `fetch()` and `read_page()`, naming the mode that
 # worked when it had to be found out.
 sc_hint_session <- function(hints, url, fn, chrome) {

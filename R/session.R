@@ -51,6 +51,14 @@ browser_session <- function(url, quiet = FALSE, wait = NULL, headed = "auto",
   s$wait <- chrome$wait
   s$time <- Sys.time()
   s$open <- TRUE
+  # Said either way: a session that is open in three seconds on a host that
+  # asked for no check at its root looks as if it passed one, and may still
+  # meet a check at every page it opens (www12.statcan.gc.ca, issue #6).
+  sc_message(quiet,
+    if (isTRUE(attr(chrome$clearance, "checked")))
+      "  Passed; the session is open."
+    else paste0("  The session is open; '", s$host, "' asked for no browser ",
+                "check at its root."))
   reg.finalizer(s, function(e) if (isTRUE(e$open)) try(e$chrome$close(), silent = TRUE),
                 onexit = TRUE)
   class(s) <- "safeconduct_session"
@@ -190,6 +198,7 @@ sc_session_read <- function(session, url, quiet = FALSE, timeout = 120) {
       if (opened)
         s$clearance <- tryCatch(sc_snapshot_clearance(chrome$session, url),
                                 error = function(e) s$clearance)
+      if (isTRUE(attr(out, "checked"))) sc_hint_pages(sc_hints_on(quiet), url)
       attributes(out) <- attributes(out)["names"]
       out
     }

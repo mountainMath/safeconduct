@@ -388,7 +388,8 @@ read_page <- function(url, session = NULL, quiet = FALSE, timeout = 120,
                "reading under escort, in the browser.")
     out <- sc_escorted_read(chrome, url, quiet = quiet, timeout = timeout,
                             hints = hints)
-    sc_hint_session(hints, url, "read_page", attr(out, "browser"))
+    if (isTRUE(attr(out, "checked"))) sc_hint_pages(hints, url)
+    else sc_hint_session(hints, url, "read_page", attr(out, "browser"))
     attributes(out) <- attributes(out)["names"]
     out
   })
