@@ -39,7 +39,9 @@ Chrome's own; a string is used as given.}
 \value{
 A list: \code{url} (after redirects), \code{status_code}, \code{type} (the
 \code{content-type}, lower case), \code{headers} (a named list) and \code{content}
-(raw). An HTTP error status is returned, not raised. Parse it with
+(raw). An HTTP error status is returned, not raised, except for a
+check or a block page the browser is answered with after it was let
+through, which is raised as \code{safeconduct_not_passed}. Parse it with
 \code{\link[=page_text]{page_text()}}, \code{\link[=page_json]{page_json()}} or \code{\link[=page_html]{page_html()}}. For the errors raised,
 see "Errors" below.
 }
@@ -49,7 +51,8 @@ written to disk, shaped like \code{\link[curl:curl_fetch_memory]{curl::curl_fetc
 route; where only the browser is served, the page the browser holds on
 the host reads it. For a feed read every few minutes, pass a
 \code{\link[=browser_session]{browser_session()}} instead of opening a browser per call; a check the
-host asks for again meanwhile is passed and the read repeated.
+host asks for again meanwhile is passed and the read repeated; a read
+still answered with the check after that is an error, not a response.
 }
 \section{Errors}{
 
@@ -66,7 +69,10 @@ opened, and \code{\link[=browser_advice]{browser_advice()}} gives a line to show
 cannot.
 \item \code{safeconduct_not_passed}: a browser was opened but did not get
 through. Its \code{reason} field is \code{"timeout"} when the check was not passed
-in time and \code{"blocked"} when the server blocks the browser too.
+in time, \code{"blocked"} when the server blocks the browser too, and
+\code{"challenged"} when the browser was let through but a read it then made
+was answered with the check again; a refused read also carries its HTTP
+status in \code{status}.
 \item \code{safeconduct_download_error}: the browser got through, but the transfer
 or the read failed.
 }

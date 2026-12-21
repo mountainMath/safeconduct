@@ -131,7 +131,13 @@ sc_session_do <- function(session, fn, quiet = FALSE) {
 # URL's origin when the host's root sent it elsewhere (see `sc_anchor()`).
 # A response that is a check or a block means the host wants the browser
 # checked again: the check is passed at the root, the tab anchored again,
-# and the read made once more.
+# and the read made once more. A read refused again after that is not
+# returned as the host's answer but raised as `safeconduct_not_passed`, with
+# `reason` "challenged" or "blocked" (see `sc_checked_read()`; no window is
+# opened for it). Before, the second refusal came back as a 403 response,
+# and a caller retrying on a 403 sent the window through the check over and
+# over, which looked to the person at it like an endless loop
+# (www12.statcan.gc.ca, issue #6).
 sc_session_read <- function(session, url, quiet = FALSE, timeout = 120) {
   s <- sc_session_check(session)
   if (!identical(sc_url_host(url), s$host))
@@ -141,13 +147,12 @@ sc_session_read <- function(session, url, quiet = FALSE, timeout = 120) {
   sc_session_do(s, quiet = quiet, function(chrome) {
     s$clearance <- sc_anchor(chrome$session, url) %||% s$clearance
     r <- sc_browser_read(chrome$session, url, timeout = timeout)
-    if (sc_needs_browser(sc_describe_response(r$status_code, r$headers, r$content))) {
-      sc_message(quiet, "'", s$host, "' is asking the escort for a check again; ",
-                 "passing it.")
-      s$clearance <- sc_wait_pass(chrome$session, s$root, s$wait)
-      s$clearance <- sc_anchor(chrome$session, url) %||% s$clearance
-      r <- sc_browser_read(chrome$session, url, timeout = timeout)
-    }
-    r
+    refusal <- sc_read_refusal(r)
+    if (is.null(refusal)) return(r)
+    sc_message(quiet, "'", s$host, "' is asking the escort for a check again; ",
+               "passing it.")
+    s$clearance <- sc_wait_pass(chrome$session, s$root, s$wait)
+    s$clearance <- sc_anchor(chrome$session, url) %||% s$clearance
+    sc_checked_read(chrome$session, url, timeout = timeout)
   })
 }

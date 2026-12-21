@@ -1,3 +1,19 @@
+# safeconduct 0.1.2
+
+* `read_page()` no longer returns a browser check as if it were the page. A
+  host may let the browser through on its root and then answer the read the
+  browser makes with the check again, as www12.statcan.gc.ca did; that answer
+  came back as an ordinary 403 response whose body was the check page. It is
+  now raised as a `safeconduct_not_passed` error with `reason`
+  `"challenged"` (or `"blocked"` for a block page) and the HTTP status in
+  `status`. No window is opened for it, even with `headed = "auto"`: the
+  host refuses these reads in a window as well, and a caller that retries in
+  a fresh browser would otherwise get a window per try. A
+  `browser_session()` read raises the same after passing the check once
+  more, rather than handing back the second refusal, which a caller
+  retrying on a 403 turned into a window going through the check over and
+  over (#6).
+
 # safeconduct 0.1.1
 
 * `browser_advice()` gives one line telling the person what is missing when

@@ -61,7 +61,10 @@ sc_clearance_cache <- new.env(parent = emptyenv())
 #'   cannot.
 #' * `safeconduct_not_passed`: a browser was opened but did not get
 #'   through. Its `reason` field is `"timeout"` when the check was not passed
-#'   in time and `"blocked"` when the server blocks the browser too.
+#'   in time, `"blocked"` when the server blocks the browser too, and
+#'   `"challenged"` when the browser was let through but a read it then made
+#'   was answered with the check again; a refused read also carries its HTTP
+#'   status in `status`.
 #' * `safeconduct_download_error`: the browser got through, but the transfer
 #'   or the read failed.
 #'
@@ -207,6 +210,57 @@ sc_escorted_download <- function(chrome, url, destfile, quiet = FALSE,
   })
 }
 
+# Read in the browser the host let through, and make sure the read was
+# served. Passing the check on the host's root does not always mean the
+# host serves the browser's reads: www12.statcan.gc.ca answered the page's
+# `fetch()` with the check again, a 403 carrying `cf-mitigated: challenge`,
+# right after headless Chrome had passed it (December 2026, issue #6). That
+# answer used to be handed back as the response, a 403 whose body was the
+# check page, for the caller to take for the host's own. It is a check, not
+# the page, so it is raised as `safeconduct_not_passed`.
+#
+# No window is opened for it, even in auto mode. The refusal is not about
+# headless Chrome: canivt measured on www12 (November 2026) that a fresh
+# browser's first read there gets through about half the time and every
+# later read from the same browser is challenged, headed or not, and the
+# headed session in issue #6 was refused the same way. A window would cost
+# the person a window and a wait for the same odds, and a caller that
+# retries in a fresh browser, as canivt does, would open one per try.
+sc_checked_read <- function(session, url, timeout = 120) {
+  r <- sc_browser_read(session, url, timeout = timeout)
+  refusal <- sc_read_refusal(r)
+  if (!is.null(refusal)) stop(sc_read_refused(url, refusal, r$status_code))
+  r
+}
+
+# Is a response read in the browser a check or a block rather than the
+# host's answer? Returns "challenged", "blocked" or NULL.
+sc_read_refusal <- function(r) {
+  d <- sc_describe_response(r$status_code, r$headers, r$content)
+  if (isTRUE(d$blocked)) "blocked"
+  else if (isTRUE(d$challenged)) "challenged"
+  else NULL
+}
+
+# The error for a read the host answered with a check or a block after the
+# browser had been let through. Its `reason` is the refusal: "challenged"
+# or "blocked"; its `status` the HTTP status the refusal came with.
+sc_read_refused <- function(url, refusal, status) {
+  host <- sc_url_host(url)
+  msg <- if (identical(refusal, "blocked")) paste0(
+    "'", host, "' let the browser through, but answered its read of '", url,
+    "' with a block page (status ", status, "); there is no safe conduct to ",
+    "be had here.")
+  else paste0(
+    "'", host, "' let the browser through, but answered its read of '", url,
+    "' with the browser check again (status ", status, "). Some hosts check ",
+    "the requests a page makes as well as the pages it opens. A host may also ",
+    "tighten its check after a burst of requests from one address; try again ",
+    "in a while.")
+  sc_error("safeconduct_not_passed", msg, reason = refusal,
+           status = as.integer(status))
+}
+
 #' Read a page or a feed into memory, through a browser if the server insists
 #'
 #' [fetch()] for a page or a feed: the response is returned rather than
@@ -214,7 +268,8 @@ sc_escorted_download <- function(chrome, url, destfile, quiet = FALSE,
 #' route; where only the browser is served, the page the browser holds on
 #' the host reads it. For a feed read every few minutes, pass a
 #' [browser_session()] instead of opening a browser per call; a check the
-#' host asks for again meanwhile is passed and the read repeated.
+#' host asks for again meanwhile is passed and the read repeated; a read
+#' still answered with the check after that is an error, not a response.
 #'
 #' @inheritParams fetch
 #' @param session A [browser_session()] on the host. The page is then read in
@@ -222,7 +277,9 @@ sc_escorted_download <- function(chrome, url, destfile, quiet = FALSE,
 #' @param timeout Seconds a read in the browser may take.
 #' @return A list: `url` (after redirects), `status_code`, `type` (the
 #'   `content-type`, lower case), `headers` (a named list) and `content`
-#'   (raw). An HTTP error status is returned, not raised. Parse it with
+#'   (raw). An HTTP error status is returned, not raised, except for a
+#'   check or a block page the browser is answered with after it was let
+#'   through, which is raised as `safeconduct_not_passed`. Parse it with
 #'   [page_text()], [page_json()] or [page_html()]. For the errors raised,
 #'   see "Errors" below.
 #' @inheritSection fetch Errors
@@ -258,7 +315,7 @@ read_page <- function(url, session = NULL, quiet = FALSE, timeout = 120,
     }
     sc_message(quiet, "  Passed, but the clearance does not transfer to curl; ",
                "reading under escort, in the browser.")
-    out <- sc_browser_read(chrome$session, url, timeout = timeout)
+    out <- sc_checked_read(chrome$session, url, timeout = timeout)
     sc_hint_session(hints, url, "read_page", chrome)
     out
   })

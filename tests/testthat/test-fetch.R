@@ -313,6 +313,59 @@ test_that("read_page() reads in the browser where it must", {
   reset_cache()
 })
 
+# What a read in the browser gets when the host answers the page's request
+# with the check again (www12.statcan.gc.ca, issue #6), or with a block page.
+check_read <- function(expr) read_result(403, "<title>Just a moment...</title>",
+                                         headers = challenge_headers)
+block_read <- function(expr) read_result(403, block_page, headers = cf_headers)
+
+test_that("read_page() does not return a check the browser's read is answered with", {
+  reset_cache()
+  local_headed(FALSE)
+  launched <- logical()
+  local_mocked_bindings(
+    sc_probe = challenged,
+    sc_browser_unavailable_reason = function() NULL,
+    sc_launch_chrome = function(headed) {
+      launched <<- c(launched, headed)
+      fake_chrome(fake_session(read = check_read), headed = headed)
+    },
+    sc_wait_pass = function(session, url, timeout) a_clearance(url))
+  err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE),
+                      "check again \\(status 403\\)", class = "safeconduct_not_passed")
+  expect_identical(err$reason, "challenged")
+  expect_identical(err$status, 403L)
+  # Headless by choice: no window.
+  expect_identical(launched, FALSE)
+
+  local_mocked_bindings(sc_launch_chrome = function(headed)
+    fake_chrome(fake_session(read = block_read), headed = headed))
+  err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE),
+                      "block page", class = "safeconduct_not_passed")
+  expect_identical(err$reason, "blocked")
+  reset_cache()
+})
+
+test_that("a refused read opens no window, even by default", {
+  # The refusal is not about headless Chrome (www12, #6): a window would
+  # only cost the person a wait, once per try for a caller that retries.
+  reset_cache()
+  launched <- logical()
+  local_mocked_bindings(
+    sc_display_available = function() TRUE,
+    sc_probe = challenged,
+    sc_browser_unavailable_reason = function() NULL,
+    sc_launch_chrome = function(headed) {
+      launched <<- c(launched, headed)
+      fake_chrome(fake_session(read = check_read), headed = headed)
+    },
+    sc_wait_pass = function(session, url, timeout) a_clearance(url))
+  err <- expect_error(read_page("https://example.org/page.cfm", quiet = TRUE),
+                      class = "safeconduct_not_passed")
+  expect_identical(err$reason, "challenged")
+  expect_identical(launched, FALSE)
+  reset_cache()
+})
 
 test_that("read_page() brings the browser onto the URL's origin when the root sends it elsewhere", {
   # The host's root redirects to another host (www150.statcan.gc.ca ->

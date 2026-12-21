@@ -74,6 +74,53 @@ test_that("a session passes the check again when the host asks", {
   close(x$s)
 })
 
+test_that("a session read still answered with the check after passing it again is an error", {
+  # The window went through the check for every read, and each read came
+  # back as a 403 the caller retried, for ever (www12.statcan.gc.ca, #6).
+  answer <- read_result(403, "<title>Just a moment...</title>",
+                        headers = challenge_headers)
+  x <- local_session(fake_session(read = function(expr) answer))
+  passed <- 0L
+  local_mocked_bindings(sc_wait_pass = function(session, url, timeout) {
+    passed <<- passed + 1L
+    a_clearance(url)
+  })
+  err <- expect_error(read_page("https://example.org/page.cfm", session = x$s, quiet = TRUE),
+                      "check again", class = "safeconduct_not_passed")
+  expect_identical(err$reason, "challenged")
+  expect_identical(passed, 1L)
+  # The session stays open for the next read.
+  expect_true(isTRUE(x$s$open))
+  expect_false(x$chrome$is_closed())
+
+  answer <- read_result(403, block_page, headers = cf_headers)
+  err <- expect_error(read_page("https://example.org/page.cfm", session = x$s, quiet = TRUE),
+                      class = "safeconduct_not_passed")
+  expect_identical(err$reason, "blocked")
+  close(x$s)
+})
+
+test_that("a headless session whose reads are refused opens no window", {
+  check <- function(expr) read_result(403, "<title>Just a moment...</title>",
+                                      headers = challenge_headers)
+  launched <- logical()
+  local_mocked_bindings(
+    sc_display_available = function() TRUE,
+    sc_browser_unavailable_reason = function() NULL,
+    sc_launch_chrome = function(headed) {
+      launched <<- c(launched, headed)
+      fake_chrome(fake_session(read = check), headed = headed)
+    },
+    sc_wait_pass = function(session, url, timeout) a_clearance(url))
+  s <- browser_session("https://example.org/", quiet = TRUE)
+  err <- expect_error(read_page("https://example.org/page.cfm", session = s, quiet = TRUE),
+                      class = "safeconduct_not_passed")
+  expect_identical(err$reason, "challenged")
+  expect_identical(launched, FALSE)
+  expect_false(s$headed)
+  close(s)
+})
+
 test_that("a session opens its browser again when it has gone away", {
   x <- local_session()
   x$chrome$session$active <- FALSE
