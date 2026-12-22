@@ -24,6 +24,31 @@ test_that("the browser can be switched off by option", {
   expect_match(attr(ok, "reason"), "safeconduct.browser")
 })
 
+test_that("a browser path that does not exist is no browser, with advice", {
+  # A `CHROMOTE_CHROME` left pointing at a browser that is gone (#5).
+  gone <- file.path(tempdir(), "no-such-chrome")
+  local_mocked_bindings(sc_find_chrome = function() gone)
+  expect_match(sc_browser_unavailable_reason(), "does not exist")
+  expect_false(isTRUE(browser_available()))
+  advice <- browser_advice("https://example.org/x.zip")
+  expect_match(advice, "^'example.org' needs a browser, and the browser at '")
+  expect_match(advice, "CHROMOTE_CHROME")
+  # A request that needs the browser fails before Chrome is started.
+  reset_cache()
+  local_mocked_bindings(
+    sc_probe = function(url, clearance = NULL)
+      list(reachable = TRUE, status = 403L, challenged = TRUE, blocked = FALSE,
+           type = "text/html", size = NA_real_, headers = list()),
+    sc_launch_chrome = function(headed) stop("Chrome was started"))
+  expect_error(fetch("https://example.org/x.zip", withr::local_tempfile(),
+                     quiet = TRUE),
+               "does not exist", class = "safeconduct_unavailable")
+  local_mocked_bindings(sc_find_chrome = function() NULL)
+  expect_match(sc_browser_unavailable_reason(), "no Chrome or Chromium")
+  local_mocked_bindings(sc_find_chrome = function() "")
+  expect_match(sc_browser_unavailable_reason(), "no Chrome or Chromium")
+})
+
 test_that("browser_advice says what is missing and how to put it right", {
   local_mocked_bindings(sc_browser_unavailable_reason = function() NULL)
   expect_null(browser_advice())

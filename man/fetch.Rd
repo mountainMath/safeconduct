@@ -72,8 +72,12 @@ text, is saved as it was sent, and a PDF is downloaded rather than shown.
 }
 \section{Requirements}{
 
-Chrome or Chromium, found by \code{\link[chromote:find_chrome]{chromote::find_chrome()}}; the
-\code{CHROMOTE_CHROME} environment variable points at one somewhere unusual,
+The package installs and loads without a browser, and a request the
+server does not refuse is made with curl and never needs one; only a
+request that does need one fails without it, with \code{safeconduct_unavailable}
+(see "Errors"). The browser is Chrome or Chromium, found by
+\code{\link[chromote:find_chrome]{chromote::find_chrome()}}; the \code{CHROMOTE_CHROME} environment variable
+points at one somewhere unusual,
 and \code{\link[=browser_available]{browser_available()}} says whether one can be opened here.
 \code{options(safeconduct.browser = FALSE)} never opens a browser; the window's
 size and the other options are described in \link{safeconduct-package}.

@@ -49,8 +49,12 @@ sc_clearance_cache <- new.env(parent = emptyenv())
 #' text, is saved as it was sent, and a PDF is downloaded rather than shown.
 #'
 #' @section Requirements:
-#' Chrome or Chromium, found by [chromote::find_chrome()]; the
-#' `CHROMOTE_CHROME` environment variable points at one somewhere unusual,
+#' The package installs and loads without a browser, and a request the
+#' server does not refuse is made with curl and never needs one; only a
+#' request that does need one fails without it, with `safeconduct_unavailable`
+#' (see "Errors"). The browser is Chrome or Chromium, found by
+#' [chromote::find_chrome()]; the `CHROMOTE_CHROME` environment variable
+#' points at one somewhere unusual,
 #' and [browser_available()] says whether one can be opened here.
 #' `options(safeconduct.browser = FALSE)` never opens a browser; the window's
 #' size and the other options are described in [safeconduct-package].

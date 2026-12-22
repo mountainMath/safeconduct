@@ -1,5 +1,11 @@
 # safeconduct 0.1.2
 
+* A browser path that does not exist, such as a `CHROMOTE_CHROME` left
+  pointing at a browser that has been uninstalled, now counts as no browser:
+  `browser_available()` is `FALSE`, and a request that needs one fails with
+  `safeconduct_unavailable` and advice on putting it right, instead of with
+  the message from starting a program that is not there (#5).
+
 * `browser_session()` says whether it passed a check or the host asked for
   none at its root, so that a session open in seconds does not look as if
   later pages will be spared the check. A page read behind a check gives a

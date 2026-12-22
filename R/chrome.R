@@ -94,6 +94,11 @@ sc_browser_advice <- function(reason, url = NULL) {
   if (grepl("safeconduct.browser", reason, fixed = TRUE))
     return(paste0(what, ", and opening one is switched off by ",
                   "`options(safeconduct.browser = FALSE)`."))
+  if (grepl("does not exist", reason, fixed = TRUE))
+    return(paste0(what, ", and ", reason, ". Set the `CHROMOTE_CHROME` ",
+                  "environment variable to the path of an installed Chrome or ",
+                  "Chromium, or unset it to let it be found, or install Google ",
+                  "Chrome (https://www.google.com/chrome/)."))
   paste0(what, ", and no Chrome or Chromium was found. Install Google Chrome ",
          "(https://www.google.com/chrome/) or Chromium, or set the ",
          "`CHROMOTE_CHROME` environment variable to the path of one ",
@@ -103,12 +108,22 @@ sc_browser_advice <- function(reason, url = NULL) {
 sc_browser_unavailable_reason <- function() {
   if (!isTRUE(getOption("safeconduct.browser", TRUE)))
     return("the `safeconduct.browser` option is FALSE")
-  chrome <- tryCatch(suppressMessages(chromote::find_chrome()),
-                     error = function(e) NULL)
+  chrome <- sc_find_chrome()
   if (is.null(chrome) || !nzchar(chrome))
     return(paste0("no Chrome or Chromium was found (set the `CHROMOTE_CHROME` ",
                   "environment variable to its path)"))
+  # A path that is not there -- a `CHROMOTE_CHROME` left over from an
+  # uninstalled browser, or one mistyped -- would otherwise count as found,
+  # and fail only when Chrome is started, with processx's message in place of
+  # the advice on what to install (#5).
+  if (!file.exists(chrome))
+    return(paste0("the browser at '", chrome, "' does not exist"))
   NULL
+}
+
+# Where chromote finds Chrome, or NULL; an indirection for the tests.
+sc_find_chrome <- function() {
+  tryCatch(suppressMessages(chromote::find_chrome()), error = function(e) NULL)
 }
 
 # Can a window be shown? Always on macOS and Windows; on Linux only under a
@@ -202,7 +217,7 @@ sc_launch_chrome <- function(headed = TRUE) {
   dir.create(profile)
   sc_write_preferences(profile)
   proc <- processx::process$new(
-    chromote::find_chrome(),
+    sc_find_chrome(),
     c(if (!headed) "--headless",
       "--remote-debugging-port=0",
       paste0("--user-data-dir=", profile),
