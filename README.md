@@ -88,6 +88,10 @@ session.
 
 ## For package authors
 
+safeconduct installs and loads without a browser, and a request the server
+does not refuse is made with curl and never needs one. Only a request that
+does need a browser fails without one, with `safeconduct_unavailable`.
+
 Errors are classed under `safeconduct_error`: `safeconduct_unavailable` when
 no browser can be opened here, `safeconduct_not_passed` when the check was
 not passed in time or the server blocks the browser too, and

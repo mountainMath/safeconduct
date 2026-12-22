@@ -2,10 +2,32 @@ url: https://mountainmath.github.io/safeconduct/
 
 template:
   bootstrap: 5
+  # This is what generates the dark styles. The switch itself is left out of the
+  # navbar below, because the site follows the system setting.
   light-switch: true
   params:
     theme: arrow-light
     theme-dark: arrow-dark
+  includes:
+    # The meta tag tells the browser that the site has its own dark mode, so that
+    # Safari does not darken it a second time. The script runs after pkgdown's
+    # lightswitch.js and overrides it, because that one obeys a choice saved in
+    # the browser, which all sites on mountainmath.github.io share.
+    in_header: |
+      <meta name="color-scheme" content="light dark">
+      <script>
+        (() => {
+          const dark = window.matchMedia('(prefers-color-scheme: dark)');
+          const follow = () => document.documentElement.setAttribute(
+            'data-bs-theme', dark.matches ? 'dark' : 'light');
+          follow();
+          dark.addEventListener('change', follow);
+        })();
+      </script>
+
+navbar:
+  structure:
+    right: [search, github]
 
 reference:
 - title: Fetching

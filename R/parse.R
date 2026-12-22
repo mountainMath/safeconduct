@@ -5,12 +5,18 @@
 # headers stay with the caller, and the return type does not depend on an
 # argument. Both routes deliver the server's own bytes -- curl as received,
 # the browser as base64 of `arrayBuffer()` -- so the charset in `type` can be
-# trusted either way.
+# trusted either way. A page read by opening it in the browser
+# (`sc_navigate_read()`) is the exception: Chrome hands its text over
+# already decoded, so it is kept as UTF-8 and the charset in `type` and in
+# the `content-type` header is rewritten to say so.
 
 #' Parse a response from read_page()
 #'
 #' `page_text()` decodes the body to a UTF-8 string, `page_json()` parses it
 #' with [jsonlite::fromJSON()], and `page_html()` with [xml2::read_html()].
+#' For a page, `page_text()` gives its source, markup and all, as
+#' `httr2::resp_body_string()` does; the text a person reads on it is
+#' `xml2::xml_text(page_html(resp))`.
 #'
 #' The charset comes from the response's `content-type`; without one,
 #' `page_text()` and `page_json()` assume UTF-8 and `page_html()` leaves it

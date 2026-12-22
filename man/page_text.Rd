@@ -34,6 +34,9 @@ a body that cannot be decoded, or HTML where JSON was asked for.
 \description{
 \code{page_text()} decodes the body to a UTF-8 string, \code{page_json()} parses it
 with \code{\link[jsonlite:fromJSON]{jsonlite::fromJSON()}}, and \code{page_html()} with \code{\link[xml2:read_html]{xml2::read_html()}}.
+For a page, \code{page_text()} gives its source, markup and all, as
+\code{httr2::resp_body_string()} does; the text a person reads on it is
+\code{xml2::xml_text(page_html(resp))}.
 }
 \details{
 The charset comes from the response's \code{content-type}; without one,

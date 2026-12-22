@@ -1,0 +1,46 @@
+# The package on a machine with no Chrome or Chromium (#5). The GitHub
+# runners come with Chrome installed, so this runs in a rocker/r-ver
+# container, which has none, and runs tests/testthat/test-no-chrome.R there
+# with chromote's real browser finder. The first step fails the job if a
+# browser turns up after all, so that a passing run means what it says.
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+name: no-chrome.yaml
+
+permissions: read-all
+
+jobs:
+  no-chrome:
+    runs-on: ubuntu-latest
+    container: rocker/r-ver:latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          install.packages(c("chromote", "curl", "jsonlite", "processx",
+                             "testthat", "withr", "xml2", "pkgload"))
+        shell: Rscript {0}
+
+      - name: Confirm there is no browser
+        run: |
+          for b in google-chrome google-chrome-stable chromium chromium-browser chrome; do
+            if command -v "$b"; then echo "found $b"; exit 1; fi
+          done
+          Rscript -e 'stopifnot(is.null(suppressMessages(chromote::find_chrome())))'
+
+      - name: Test with no browser
+        env:
+          SAFECONDUCT_NO_CHROME: "true"
+        run: |
+          res <- testthat::test_local(".", filter = "no-chrome",
+                                      reporter = "progress", stop_on_failure = TRUE)
+          df <- as.data.frame(res)
+          if (sum(df$skipped) > 0) stop("a no-chrome test was skipped")
+          if (sum(df$nb) == 0) stop("no no-chrome tests ran")
+        shell: Rscript {0}

@@ -58,7 +58,10 @@ opened, and \code{\link[=browser_advice]{browser_advice()}} gives a line to show
 cannot.
 \item \code{safeconduct_not_passed}: a browser was opened but did not get
 through. Its \code{reason} field is \code{"timeout"} when the check was not passed
-in time and \code{"blocked"} when the server blocks the browser too.
+in time, \code{"blocked"} when the server blocks the browser too, and
+\code{"challenged"} when the browser was let through but a read it then made
+was answered with the check again; a refused read also carries its HTTP
+status in \code{status}.
 \item \code{safeconduct_download_error}: the browser got through, but the transfer
 or the read failed.
 }

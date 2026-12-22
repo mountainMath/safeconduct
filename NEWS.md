@@ -1,3 +1,54 @@
+# safeconduct 0.1.2
+
+* A read in the browser that never gets an answer now fails after `timeout`
+  seconds, as documented. The timeout was handed to chromote in
+  milliseconds, which it reads as seconds, so the default of 120 seconds
+  became about 33 hours (#7).
+
+* A browser path that does not exist, such as a `CHROMOTE_CHROME` left
+  pointing at a browser that has been uninstalled, now counts as no browser:
+  `browser_available()` is `FALSE`, and a request that needs one fails with
+  `safeconduct_unavailable` and advice on putting it right, instead of with
+  the message from starting a program that is not there (#5).
+
+* `browser_session()` says whether it passed a check or the host asked for
+  none at its root, so that a session open in seconds does not look as if
+  later pages will be spared the check. A page read behind a check gives a
+  one-time tip at the console that the host checks every page the browser
+  opens, which a session does not shorten (#6).
+
+* The help for `page_text()` says that it returns a page's source, markup
+  and all, and that `xml2::xml_text(page_html(resp))` gives its text (#6).
+
+* `read_page()` reads a page whose host answers the browser's own request
+  for it with the check, as www12.statcan.gc.ca does after letting the
+  browser through on its root: the page is then opened in the browser, the
+  check run there, and the page read from what the browser was sent. A
+  `browser_session()` that has had to do this opens its later pages without
+  trying the request first. Opening a page may still meet the check at its
+  URL: www12 checks every page, and headless Chrome takes about two minutes
+  to pass each one, with nothing clicked; a window there wants the box
+  clicked on every page, so a session stays headless. A window is opened
+  only when headless Chrome does not get through the check at all, as for a
+  file (#6).
+
+* `fetch()` in the browser saves a page it is served at the URL itself
+  rather than refusing it as "a page, not the file", when the URL names a
+  page (`.html`, `.cfm`, `.php` and the like) or `destfile` ends in `.html`
+  or `.htm`. A document Chrome shows instead of downloading, such as JSON or
+  plain text, is saved byte for byte rather than waited on for two minutes.
+  And Chrome now downloads a PDF instead of opening it in its viewer, where
+  `fetch()` waited for a download that never began (#6).
+
+* `read_page()` no longer returns a browser check as if it were the page.
+  A refusal that opening the page does not get past (a URL Chrome would
+  download rather than show), or a block page, used to come back as an
+  ordinary 403 response whose body was the check or block page. It is now
+  raised as a `safeconduct_not_passed` error with `reason` `"challenged"`
+  or `"blocked"` and the HTTP status in `status`, so that a caller
+  retrying on a 403 no longer sends a window through the check over and
+  over (#6).
+
 # safeconduct 0.1.1
 
 * `browser_advice()` gives one line telling the person what is missing when

@@ -61,11 +61,23 @@ left there until it is through: a check run with the window behind
 something else is reissued on every click. A
 file downloaded in the browser lands under \code{\link[=tempdir]{tempdir()}} and is moved to
 \code{destfile} when complete.
+
+A URL may be a page rather than a file. Where the browser is served a
+page to show instead of a download, the page is saved when the URL names
+a page (\code{.html}, \code{.cfm}, \code{.php} and the like) or \code{destfile} ends in
+\code{.html} or \code{.htm}; a page at a URL that names a file of another kind, or
+one the browser was redirected to, is an error, since it is not the file.
+A document Chrome would show rather than download, such as JSON or plain
+text, is saved as it was sent, and a PDF is downloaded rather than shown.
 }
 \section{Requirements}{
 
-Chrome or Chromium, found by \code{\link[chromote:find_chrome]{chromote::find_chrome()}}; the
-\code{CHROMOTE_CHROME} environment variable points at one somewhere unusual,
+The package installs and loads without a browser, and a request the
+server does not refuse is made with curl and never needs one; only a
+request that does need one fails without it, with \code{safeconduct_unavailable}
+(see "Errors"). The browser is Chrome or Chromium, found by
+\code{\link[chromote:find_chrome]{chromote::find_chrome()}}; the \code{CHROMOTE_CHROME} environment variable
+points at one somewhere unusual,
 and \code{\link[=browser_available]{browser_available()}} says whether one can be opened here.
 \code{options(safeconduct.browser = FALSE)} never opens a browser; the window's
 size and the other options are described in \link{safeconduct-package}.
@@ -86,7 +98,10 @@ opened, and \code{\link[=browser_advice]{browser_advice()}} gives a line to show
 cannot.
 \item \code{safeconduct_not_passed}: a browser was opened but did not get
 through. Its \code{reason} field is \code{"timeout"} when the check was not passed
-in time and \code{"blocked"} when the server blocks the browser too.
+in time, \code{"blocked"} when the server blocks the browser too, and
+\code{"challenged"} when the browser was let through but a read it then made
+was answered with the check again; a refused read also carries its HTTP
+status in \code{status}.
 \item \code{safeconduct_download_error}: the browser got through, but the transfer
 or the read failed.
 }

@@ -40,9 +40,21 @@ sc_clearance_cache <- new.env(parent = emptyenv())
 #' file downloaded in the browser lands under [tempdir()] and is moved to
 #' `destfile` when complete.
 #'
+#' A URL may be a page rather than a file. Where the browser is served a
+#' page to show instead of a download, the page is saved when the URL names
+#' a page (`.html`, `.cfm`, `.php` and the like) or `destfile` ends in
+#' `.html` or `.htm`; a page at a URL that names a file of another kind, or
+#' one the browser was redirected to, is an error, since it is not the file.
+#' A document Chrome would show rather than download, such as JSON or plain
+#' text, is saved as it was sent, and a PDF is downloaded rather than shown.
+#'
 #' @section Requirements:
-#' Chrome or Chromium, found by [chromote::find_chrome()]; the
-#' `CHROMOTE_CHROME` environment variable points at one somewhere unusual,
+#' The package installs and loads without a browser, and a request the
+#' server does not refuse is made with curl and never needs one; only a
+#' request that does need one fails without it, with `safeconduct_unavailable`
+#' (see "Errors"). The browser is Chrome or Chromium, found by
+#' [chromote::find_chrome()]; the `CHROMOTE_CHROME` environment variable
+#' points at one somewhere unusual,
 #' and [browser_available()] says whether one can be opened here.
 #' `options(safeconduct.browser = FALSE)` never opens a browser; the window's
 #' size and the other options are described in [safeconduct-package].
@@ -61,7 +73,10 @@ sc_clearance_cache <- new.env(parent = emptyenv())
 #'   cannot.
 #' * `safeconduct_not_passed`: a browser was opened but did not get
 #'   through. Its `reason` field is `"timeout"` when the check was not passed
-#'   in time and `"blocked"` when the server blocks the browser too.
+#'   in time, `"blocked"` when the server blocks the browser too, and
+#'   `"challenged"` when the browser was let through but a read it then made
+#'   was answered with the check again; a refused read also carries its HTTP
+#'   status in `status`.
 #' * `safeconduct_download_error`: the browser got through, but the transfer
 #'   or the read failed.
 #'
@@ -207,6 +222,113 @@ sc_escorted_download <- function(chrome, url, destfile, quiet = FALSE,
   })
 }
 
+# Read in the browser the host let through, and make sure the read was
+# served. Passing the check on the host's root does not always mean the
+# host serves the browser's reads: www12.statcan.gc.ca answered the page's
+# `fetch()` with the check again, a 403 carrying `cf-mitigated: challenge`,
+# right after headless Chrome had passed it (December 2026, issue #6). That
+# answer used to be handed back as the response, a 403 whose body was the
+# check page, for the caller to take for the host's own.
+#
+# A `fetch()` cannot run a check; opening the page can, and www12 served the
+# same URL, opened in the tab, with a 200 after a check that passed with
+# nothing clicked. So a read answered with the check is made again by
+# opening the page (`sc_navigate_read()`). A read answered with a block page
+# is not: a block is a rule about the client, which the browser opening the
+# page would not change. Only when opening the page is no way in either --
+# a URL Chrome would download rather than show -- is the refusal raised, as
+# `safeconduct_not_passed` with `reason` "challenged" or "blocked" and the
+# status the refusal came with.
+#
+# No window is opened for a refused `fetch()` read itself, even in auto
+# mode: the refusal is not about headless Chrome. canivt measured on www12
+# (November 2026) that a fresh browser's first `fetch()` read there gets
+# through about half the time and every later one from the same browser is
+# challenged, headed or not, and the headed session in issue #6 was refused
+# the same way. A window is opened only, as for a download, when headless
+# Chrome does not get through the check that opening the page runs
+# (`fallback`, which `sc_escorted_read()` acts on).
+sc_checked_read <- function(session, url, timeout = 120, headed = FALSE,
+                            quiet = FALSE, fallback = FALSE) {
+  r <- sc_browser_read(session, url, timeout = timeout)
+  refusal <- sc_read_refusal(r)
+  if (is.null(refusal)) return(r)
+  if (identical(refusal, "challenged")) {
+    sc_message(quiet, "  '", sc_url_host(url), "' answered the page's own ",
+               "request with the browser check; opening the page instead.")
+    opened <- sc_navigate_read(session, url, timeout = timeout,
+                               headed = headed, quiet = quiet,
+                               fallback = fallback)
+    # Marked, so that a session knows to open its later pages straight away
+    # (see `sc_session_read()`); the session takes the mark off.
+    if (!is.null(opened)) return(structure(opened, opened = TRUE))
+  }
+  stop(sc_read_refused(url, refusal, r$status_code))
+}
+
+# `sc_checked_read()` in the browser `sc_open_browser()` opened. In auto
+# mode, should headless Chrome not get through the check that opening the
+# page runs within its wait, a window is opened on the host and the read
+# made there, as `sc_escorted_download()` does for a file. Returns the
+# response, with the browser it was read in as its "browser" attribute, for
+# the tips; a window opened here is closed before returning.
+sc_escorted_read <- function(chrome, url, quiet = FALSE, timeout = 120,
+                             hints = FALSE) {
+  fallback <- !chrome$headed && identical(chrome$mode, "auto")
+  tryCatch({
+    out <- sc_checked_read(chrome$session, url, timeout = timeout,
+                           headed = chrome$headed, quiet = quiet,
+                           fallback = fallback)
+    structure(out, browser = chrome)
+  }, safeconduct_not_passed = function(e) {
+    if (!fallback || !identical(e$reason, "timeout")) stop(e)
+    host <- sc_url_host(url)
+    sc_message(quiet, "  Headless Chrome did not get through the check at the ",
+               "page's URL; opening a window.", sc_window_note())
+    chrome$close()
+    window <- sc_open_attempt(url, TRUE, NULL, chrome$useragent, anchor = TRUE)
+    if (inherits(window, "error")) stop(window)
+    on.exit(window$close(), add = TRUE)
+    window$fell_back <- TRUE
+    window$mode <- chrome$mode
+    window$useragent <- chrome$useragent
+    sc_hint(hints, paste0("headed:", host),
+      "a window is what gets through at '", host, "'; ",
+      "headed = TRUE goes straight to one next time.")
+    out <- sc_checked_read(window$session, url, timeout = timeout,
+                           headed = TRUE, quiet = quiet)
+    structure(out, browser = window)
+  })
+}
+
+# Is a response read in the browser a check or a block rather than the
+# host's answer? Returns "challenged", "blocked" or NULL.
+sc_read_refusal <- function(r) {
+  d <- sc_describe_response(r$status_code, r$headers, r$content)
+  if (isTRUE(d$blocked)) "blocked"
+  else if (isTRUE(d$challenged)) "challenged"
+  else NULL
+}
+
+# The error for a read the host answered with a check or a block after the
+# browser had been let through. Its `reason` is the refusal: "challenged"
+# or "blocked"; its `status` the HTTP status the refusal came with.
+sc_read_refused <- function(url, refusal, status) {
+  host <- sc_url_host(url)
+  msg <- if (identical(refusal, "blocked")) paste0(
+    "'", host, "' let the browser through, but answered its read of '", url,
+    "' with a block page (status ", status, "); there is no safe conduct to ",
+    "be had here.")
+  else paste0(
+    "'", host, "' let the browser through, but answered its read of '", url,
+    "' with the browser check again (status ", status, "). Some hosts check ",
+    "the requests a page makes as well as the pages it opens. A host may also ",
+    "tighten its check after a burst of requests from one address; try again ",
+    "in a while.")
+  sc_error("safeconduct_not_passed", msg, reason = refusal,
+           status = as.integer(status))
+}
+
 #' Read a page or a feed into memory, through a browser if the server insists
 #'
 #' [fetch()] for a page or a feed: the response is returned rather than
@@ -216,13 +338,23 @@ sc_escorted_download <- function(chrome, url, destfile, quiet = FALSE,
 #' [browser_session()] instead of opening a browser per call; a check the
 #' host asks for again meanwhile is passed and the read repeated.
 #'
+#' A host may let the browser through and still answer the page's own
+#' request for the URL with its check. The page is then opened in the
+#' browser instead, as a person would open it, the check run there, and the
+#' page read from what the browser was sent; a session that has had to do
+#' this opens its later pages on the host straight away. A read still
+#' answered with the check after that, or with a block page, is an error,
+#' not a response.
+#'
 #' @inheritParams fetch
 #' @param session A [browser_session()] on the host. The page is then read in
 #'   that browser without probing.
 #' @param timeout Seconds a read in the browser may take.
 #' @return A list: `url` (after redirects), `status_code`, `type` (the
 #'   `content-type`, lower case), `headers` (a named list) and `content`
-#'   (raw). An HTTP error status is returned, not raised. Parse it with
+#'   (raw). An HTTP error status is returned, not raised, except for a
+#'   check or a block page the browser is answered with after it was let
+#'   through, which is raised as `safeconduct_not_passed`. Parse it with
 #'   [page_text()], [page_json()] or [page_html()]. For the errors raised,
 #'   see "Errors" below.
 #' @inheritSection fetch Errors
@@ -258,8 +390,11 @@ read_page <- function(url, session = NULL, quiet = FALSE, timeout = 120,
     }
     sc_message(quiet, "  Passed, but the clearance does not transfer to curl; ",
                "reading under escort, in the browser.")
-    out <- sc_browser_read(chrome$session, url, timeout = timeout)
-    sc_hint_session(hints, url, "read_page", chrome)
+    out <- sc_escorted_read(chrome, url, quiet = quiet, timeout = timeout,
+                            hints = hints)
+    if (isTRUE(attr(out, "checked"))) sc_hint_pages(hints, url)
+    else sc_hint_session(hints, url, "read_page", attr(out, "browser"))
+    attributes(out) <- attributes(out)["names"]
     out
   })
 }
