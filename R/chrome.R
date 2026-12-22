@@ -854,9 +854,12 @@ sc_save_document <- function(session, got, dir, destfile) {
 #
 # A small body rides back inside one `Runtime.evaluate` reply as base64. A
 # reply much past 32 MB of base64 never arrives whole -- Chrome, the
-# websocket or chromote, it does not matter which -- and the call hangs, its
-# `timeout_` never firing (www12.statcan.gc.ca, a 27.8 MB file, November
-# 2026; the why of the stuck timeout is in notes/NOTE-www12-files-blob-download.md).
+# websocket or chromote, it does not matter which -- and the call hangs
+# (www12.statcan.gc.ca, a 27.8 MB file, November 2026; see
+# notes/NOTE-www12-files-blob-download.md). Its `timeout_` did not fire then
+# because it was given in milliseconds, which chromote reads as seconds: 120
+# became 120,000 seconds (#7). It is in seconds now, so a read that hangs ends
+# at `timeout`; the spill below still keeps a large body off the protocol.
 # So the script measures the body before encoding it: under the limit it
 # returns the base64 as before; over it, it wraps the bytes in a `Blob` and
 # clicks an `<a download>`, which `Browser.setDownloadBehavior allowAndName`
@@ -1032,7 +1035,7 @@ sc_browser_read <- function(session, url, timeout = 120) {
   failed <- NULL
   res <- tryCatch(
     session$Runtime$evaluate(js, awaitPromise = TRUE, returnByValue = TRUE,
-                             timeout_ = timeout * 1000),
+                             timeout_ = timeout),
     error = function(e) { failed <<- conditionMessage(e); NULL })
   v <- res$result$value
   if (is.null(v) || !isTRUE(v$ok)) {

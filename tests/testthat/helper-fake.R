@@ -98,7 +98,8 @@ fake_session <- function(events = list(), cookies = list(), payload = "data",
       list(body = body, base64Encoded = FALSE)
     })
   session$Runtime <- list(
-    evaluate = function(expr, ...) {
+    evaluate = function(expr, ..., timeout_ = NULL) {
+      if (!is.null(timeout_)) session$evaluate_timeout <- timeout_
       if (identical(expr, "navigator.userAgent"))
         return(list(result = list(value = session$ua)))
       if (identical(expr, "location.origin"))

@@ -474,6 +474,9 @@ test_that("a resource is read in the browser", {
   s <- fake_session(read = NULL)
   expect_error(sc_browser_read(s, "https://example.org/feed.json", timeout = 7),
                "no answer within 7 seconds", class = "safeconduct_download_error")
+  # chromote reads `timeout_` in seconds; it was given milliseconds, so a read
+  # that never settled waited 1000 times too long (#7).
+  expect_identical(s$evaluate_timeout, 7)
 })
 
 test_that("a body too large to carry is spilled through a download", {

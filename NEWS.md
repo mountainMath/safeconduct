@@ -1,5 +1,10 @@
 # safeconduct 0.1.2
 
+* A read in the browser that never gets an answer now fails after `timeout`
+  seconds, as documented. The timeout was handed to chromote in
+  milliseconds, which it reads as seconds, so the default of 120 seconds
+  became about 33 hours (#7).
+
 * A browser path that does not exist, such as a `CHROMOTE_CHROME` left
   pointing at a browser that has been uninstalled, now counts as no browser:
   `browser_available()` is `FALSE`, and a request that needs one fails with
